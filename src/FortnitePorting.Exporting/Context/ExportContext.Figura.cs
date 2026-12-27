@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using CUE4Parse_Conversion.Dto;
 using CUE4Parse_Conversion.Textures;
 using CUE4Parse.UE4.Assets.Exports;
@@ -23,9 +24,9 @@ public partial class ExportContext
     /// <summary>
     /// Exports a Fortnite Outfit as a local Figura avatar ZIP.
     ///
-    /// Mesh DTOs are parsed twice so only one large skeletal-mesh LOD is held
-    /// at a time: pass one extracts diffuse materials for the atlas, pass two
-    /// converts triangles and UVs after atlas regions are known.
+    /// Mesh DTOs are parsed twice to avoid holding all skeletal-mesh LOD data
+    /// simultaneously: pass one extracts full-resolution material textures,
+    /// pass two writes the highest-detail non-Nanite LOD and material-specific UVs.
     /// </summary>
     public void ExportFiguraOutfit(UObject outfit, string outputPath)
     {
@@ -35,7 +36,7 @@ public partial class ExportContext
         var characterParts = ResolveOutfitParts(outfit);
         var descriptors = new List<FiguraPartDescriptor>();
 
-        using var atlas = new FiguraTextureAtlasBuilder();
+        using var textureBuilder = new FiguraTextureCollectionBuilder();
 
         for (var partIndex = 0; partIndex < characterParts.Length; partIndex++)
         {
@@ -47,28 +48,28 @@ public partial class ExportContext
                 continue;
 
             var type = characterPart.GetEnumOrDefault("CharacterPartType", EFortCustomPartType.Head);
-            var meshKey = $"{skeletalMesh.GetPathName()}::{partIndex}";
+            var meshKey = $\"{skeletalMesh.GetPathName()}::{partIndex}\";
             var slotKeys = new Dictionary<int, string>();
 
             using (var dto = new SkeletalMeshDto(skeletalMesh, FileExportOptions))
             {
                 for (var slot = 0; slot < dto.Materials.Length; slot++)
                 {
-                    var key = $"{meshKey}::material::{slot}";
+                    var key = $\"{meshKey}::material::{slot}\";
                     slotKeys[slot] = key;
 
                     var material = ResolveMaterial(dto.Materials[slot].Material);
                     material = ResolveMaterialOverride(characterPart, slot) ?? material;
 
-                    AddMaterialTexture(atlas, key, material);
+                    AddMaterialTexture(textureBuilder, key, material);
                 }
             }
 
-            var defaultKey = $"{meshKey}::default";
-            atlas.AddSolidColor(defaultKey, null);
+            var defaultKey = $\"{meshKey}::default\";
+            textureBuilder.AddSolidColor(defaultKey, null);
 
             descriptors.Add(new FiguraPartDescriptor(
-                DisplayName: $"{outfit.Name}_{type}_{partIndex}",
+                DisplayName: $\"{outfit.Name}_{type}_{partIndex}\",
                 Mesh: skeletalMesh,
                 PartType: type,
                 MaterialKeys: slotKeys,
@@ -76,11 +77,9 @@ public partial class ExportContext
         }
 
         if (descriptors.Count == 0)
-            throw new InvalidOperationException($"Outfit '{outfit.Name}' did not contain any exportable skeletal meshes.");
+            throw new InvalidOperationException($\"Outfit '{outfit.Name}' did not contain any exportable skeletal meshes.\");
 
-        // Material diffuse maps from Fortnite can be large. The atlas builder
-        // downscales oversized inputs and enforces a bounded, power-of-two atlas.
-        var atlasResult = atlas.Build();
+        var textureCollection = textureBuilder.Build();
         var outputParts = new List<FiguraAvatarWriter.MeshPart>(descriptors.Count);
 
         foreach (var descriptor in descriptors)
@@ -89,19 +88,26 @@ public partial class ExportContext
 
             using var dto = new SkeletalMeshDto(descriptor.Mesh, FileExportOptions);
 
+            FiguraTextureCollectionBuilder.TextureReference ResolveTexture(int materialIndex)
+            {
+                var key = descriptor.MaterialKeys.TryGetValue(materialIndex, out var selectedKey)
+                    ? selectedKey
+                    : descriptor.DefaultMaterialKey;
+
+                return textureCollection.Get(key);
+            }
+
             var meshPart = FiguraMeshConverter.Convert(
                 dto,
                 descriptor.DisplayName,
                 descriptor.PartType,
-                atlasResult.Width,
-                atlasResult.Height,
+                textureIndexResolver: materialIndex => ResolveTexture(materialIndex).Index,
                 remapUv: (materialIndex, normalizedUv) =>
                 {
-                    var key = descriptor.MaterialKeys.TryGetValue(materialIndex, out var selectedKey)
-                        ? selectedKey
-                        : descriptor.DefaultMaterialKey;
-
-                    return atlas.GetRegion(key).Map(normalizedUv);
+                    var texture = ResolveTexture(materialIndex);
+                    return new Vector2(
+                        normalizedUv.X * texture.Width,
+                        normalizedUv.Y * texture.Height);
                 });
 
             outputParts.Add(meshPart);
@@ -109,15 +115,14 @@ public partial class ExportContext
 
         var blockbenchModel = FiguraAvatarWriter.BuildBlockbenchModel(
             modelName: outfit.Name,
-            textureWidth: atlasResult.Width,
-            textureHeight: atlasResult.Height,
-            texturePng: atlasResult.Png,
+            textures: textureCollection.Textures,
             parts: outputParts);
 
         FiguraAvatarWriter.WriteAvatar(
             outputPath,
             avatarName: outfit.Name,
-            blockbenchModel: blockbenchModel);
+            blockbenchModel: blockbenchModel,
+            textures: textureCollection.Textures);
     }
 
     private static UObject[] ResolveOutfitParts(UObject outfit)
@@ -162,7 +167,7 @@ public partial class ExportContext
         return null;
     }
 
-    private void AddMaterialTexture(FiguraTextureAtlasBuilder atlas, string key, UMaterialInterface? material)
+    private void AddMaterialTexture(FiguraTextureCollectionBuilder textures, string key, UMaterialInterface? material)
     {
         var parameters = new CMaterialParams2();
         material?.GetParams(parameters, EMaterialDepth.AllLayers);
@@ -178,13 +183,15 @@ public partial class ExportContext
                 var decoded = diffuseTexture.Decode(FileExportOptions);
                 if (decoded is not null)
                 {
-                    atlas.AddTexture(key, decoded.ToSkBitmap());
+                    // Preserve decoded source dimensions. The collection builder
+                    // encodes PNG losslessly and does not resize or atlas-pack it.
+                    textures.AddTexture(key, decoded.ToSkBitmap());
                     return;
                 }
             }
             catch (Exception exception)
             {
-                Log.Warning(exception, "Could not decode diffuse texture for Figura material {Material}; using its base-color tint", material?.Name ?? "Unknown");
+                Log.Warning(exception, \"Could not decode diffuse texture for Figura material {Material}; using its base-color tint\", material?.Name ?? \"Unknown\");
             }
         }
 
@@ -192,7 +199,7 @@ public partial class ExportContext
         if (parameters.TryGetLinearColor(out var color, CMaterialParams2.DiffuseColors[0]))
             diffuseColor = color;
 
-        atlas.AddSolidColor(key, diffuseColor);
+        textures.AddSolidColor(key, diffuseColor);
     }
 
     private sealed record FiguraPartDescriptor(
