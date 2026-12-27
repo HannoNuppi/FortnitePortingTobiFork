@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.workflow }}-${{ github.ref }}
@@ -68,6 +68,11 @@ jobs:
           }
           Get-Item $exe | Select-Object Name, Length, LastWriteTime
 
+      - name: Package Windows build
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "./Release/FortnitePorting.exe" -DestinationPath "./Release/FortnitePorting-Windows-x64.zip" -CompressionLevel Optimal
+
       - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
@@ -75,3 +80,28 @@ jobs:
           path: ./Release/
           if-no-files-found: error
           retention-days: 30
+
+  prerelease:
+    name: Publish GitHub prerelease
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/fortnite-cpm-export'
+
+    steps:
+      - name: Download successful build
+        uses: actions/download-artifact@v4
+        with:
+          name: FortnitePorting-Windows-x64-${{ github.sha }}
+          path: ./Release
+
+      - name: Create automatic prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fp-figura-prerelease-${{ github.run_number }}-${{ github.sha }}
+          name: FortnitePorting Figura prerelease ${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          generate_release_notes: true
+          files: |
+            ./Release/FortnitePorting.exe
+            ./Release/FortnitePorting-Windows-x64.zip
