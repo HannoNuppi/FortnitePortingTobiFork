@@ -4,54 +4,67 @@
 
 Figura is the preferred Minecraft target for Fortnite outfit models.
 
-The relevant Minecraft build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbench `.bbmodel` mesh geometry and packages avatars as ZIP files. That is a better match for Fortnite's triangle-based skeletal meshes than CPM's cube-only geometry.
+The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbench Generic Model projects (`.bbmodel`) and native mesh geometry. The exporter now writes Blockbench 5.0 format, including its separate `groups` and `outliner` fields.
 
 - Mod: https://modrinth.com/mod/figura
 - NeoForge 1.21.1 release: https://modrinth.com/mod/figura/version/AvgeQoZm
 - Blockbench workflow: https://docs.figuramc.org/start_here/BlockBench
 - Avatar ZIP format: https://docs.figuramc.org/start_here/Avatar%20File%20Format
+- Blockbench .bbmodel format: https://blockbench.net/wiki/docs/bbmodel/
 
-## Implemented in this branch
+## Current exporter implementation
 
-### Output and geometry
+### Figura archive and Blockbench format
 
-- `FiguraAvatarWriter` creates a Blockbench 4.10 free-format project containing native mesh elements and embeds the atlas PNG as a data URI.
-- The Blockbench writer supports Figura's recognised player group names (`Head`, `Body`, `RightArm`, `LeftArm`, `RightLeg`, and `LeftLeg`). The current Fortnite part mapping emits `Head` for head/face/hat parts and `Body` for body/backpack/tail/gameplay parts; limb-specific mapping is not implemented yet.
-- `FiguraMeshConverter` reads a Fortnite `SkeletalMeshDto`, uses the first non-Nanite LOD, converts triangle indices and UV coordinates, and maps Unreal centimetres to Blockbench model units.
-- `FiguraTextureAtlasBuilder` packs diffuse maps into one power-of-two PNG atlas. It uses a 2048-pixel atlas width, a 4096-pixel maximum height, and scales source maps down to a maximum side of 512 pixels.
+- Each export is a ZIP containing `avatar.json`, `models/fortnite_outfit.bbmodel`, and external PNG files under `textures/`.
+- The Blockbench project declares `meta.format_version = "5.0"` and `meta.model_format = "free"` (Generic Model).
+- Groups and their outliner hierarchy are emitted as separate Blockbench 5 fields.
+- Texture metadata uses external, relative paths. Those paths resolve from `models/fortnite_outfit.bbmodel` to the PNG files in the same avatar folder.
+- Each face points to its actual material texture; the exporter no longer combines materials into a shared atlas.
+
+### Geometry and texture quality
+
+- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It does not decimate or weld the mesh.
+- `FiguraTextureCollectionBuilder` retains the full decoded width and height of each diffuse texture. It writes one lossless PNG per material, with no 512-pixel resize and no 2048 × 4096 atlas cap.
+- Texture bitmaps are encoded to temporary files as they are collected, then streamed into the ZIP. This reduces peak memory use compared with keeping the entire texture set as decoded bitmaps.
+- ZIP output has a 1 GiB uncompressed-payload limit. It is intended for local use; no cloud-upload cap is applied by this exporter.
 
 ### Fortnite outfit extraction
 
-- `ExportContext.ExportFiguraOutfit` resolves the Outfit's `BaseCharacterParts`, with the same HeroDefinition specialization fallback used by the normal Outfit exporter.
-- Each character part's skeletal mesh and material slots are read.
-- Character-part `MaterialOverrides` are applied to the atlas material lookup.
-- BaseColor/diffuse textures are resolved through CUE4Parse's layered material-parameter resolver; a material tint fallback is used if a texture cannot be found or decoded.
+- `ExportContext.ExportFiguraOutfit` resolves the Outfit's `BaseCharacterParts`, with the HeroDefinition specialization fallback used by the normal Outfit exporter.
+- Character-part material overrides are applied per material slot.
+- Diffuse/BaseColor textures are resolved through CUE4Parse's layered material-parameter resolver.
+- If a material has no readable diffuse texture, the exporter uses its BaseColor tint or a white fallback.
 - The exporter writes one local `.zip` avatar per selected Outfit.
 
 ### UI
 
-The Assets export menu now includes **Minecraft (Figura)**. The option currently accepts Outfit selections only, prompts for an output folder, and writes Figura avatar ZIPs there. For automatic discovery, choose the Minecraft instance's `.minecraft/figura/avatars` folder as the destination.
+The Assets export menu includes **Minecraft (Figura)**. The option currently accepts Outfit selections only, prompts for an output folder, and writes Figura avatar ZIPs there. For automatic discovery, choose the Minecraft instance's `.minecraft/figura/avatars` folder as the destination.
 
-## Local use and multiplayer size limit
+## Local use and file size
 
-Figura recognises a ZIP avatar containing `avatar.json` and Blockbench `.bbmodel` files. Avatars placed in `.minecraft/figura/avatars` are available in the local Figura wardrobe.
+Figura recognises avatar ZIPs containing `avatar.json` and Blockbench `.bbmodel` projects. Place the ZIP in `.minecraft/figura/avatars` for local use.
 
-Multiplayer is a separate step: Figura uploads the equipped avatar to its cloud backend for other Figura users to see. Figura's current default avatar-size limit is 100 KiB. A detailed Fortnite mesh plus its texture atlas will likely exceed that limit, so this initial exporter should be treated as a **local-avatar workflow** until a much more aggressive low-poly/low-resolution preset is implemented and measured against the cloud limit.
+Figura's online multiplayer upload has a separate default size limit (commonly 100 KiB). That is not an exporter limit and does not prevent local ZIP use. This exporter intentionally does not target online upload size.
 
-## Current limitations
+The 1 GiB exporter limit is a file-format/output safeguard, not a guarantee that every 1 GiB model will render smoothly. Very large textures and meshes can still exceed available RAM, GPU texture limits, or practical Minecraft rendering limits. Tests should increase outfit complexity progressively.
 
-This is an initial static-model exporter, not a faithful Fortnite skeletal-animation port.
+## What is and is not preserved
 
-1. **No Fortnite bone weights or live deformation.** The first version exports the reference-pose mesh as static geometry. Meshes are attached to Figura's broad player groups; they do not follow Fortnite's original per-bone skinning.
-2. **No emotes.** Emote montages, animation curves, notifies, and timing are not converted yet.
-3. **No edit styles yet.** The exporter currently resolves the outfit's base character parts and their material overrides. ItemVariant/style selection and mesh replacement styles need a separate pass.
-4. **Diffuse-only material baking.** Normal, roughness, metallic, emissive, opacity, and Fortnite-specific material parameters are not yet combined into Figura render layers.
-5. **No automatic body-pivot calibration.** The Unreal-to-Blockbench scale and axis conversion are in place, but the first in-game test is still needed to tune the root alignment and head/body pivots for real outfits.
-6. **Texture reduction.** Atlas inputs are downscaled to a maximum 512-pixel side and packed into a 2048 × up-to-4096 atlas. Very complex outfits may need atlas-size and padding tuning.
+The exporter now preserves the selected LOD's geometry and the decoded diffuse texture pixel dimensions. That removes the deliberate geometry/texture reduction that was present in the first version. It does **not** make Figura render Fortnite's Unreal material pipeline identically.
+
+Current limitations:
+
+1. **No Fortnite skinning or live bone deformation.** The mesh is exported in its decoded reference pose as static geometry. Broad Figura parent groups such as `Head` and `Body` do not reproduce the original per-bone skinning.
+2. **No emotes or skeletal animations.** Animation montages, curves, notifies, and timing are not converted.
+3. **No edit styles yet.** The exporter resolves the base character parts and material overrides. ItemVariant/style selection and mesh replacement styles require another pass.
+4. **Diffuse-only material extraction.** Normal, roughness, metallic, opacity, emissive, and other Unreal-specific shader inputs are not baked yet. Figura documents an emissive `_e` texture convention; normal/specular maps are not currently functional in standard rendering.
+5. **No automatic body-pivot calibration.** Unreal-to-Blockbench axis conversion and scale are in place, but the first in-game test is required to tune root alignment and head/body pivots.
+6. **No Nanite geometry reconstruction.** The exporter uses the normal non-Nanite LOD path. It does not reconstruct Nanite's virtualized geometry representation.
 
 ## CPM remains available as a secondary format
 
-The native CPM writer is still in the branch at:
+The native CPM writer remains in the branch at:
 
 `src/FortnitePorting.Exporting/Minecraft/CpmModelWriter.cs`
 
@@ -59,17 +72,16 @@ CPM is useful as a secondary, more cube-oriented export. It is not the recommend
 
 ## Validation status
 
-The current branch has not yet been compiled or tested in Minecraft. The local execution environment used for this implementation does not have the .NET 10 SDK installed, and GitHub Actions has not reported a run for the branch head. Treat this as an implementation checkpoint, not a confirmed working release.
+The previous implementation compiled successfully on GitHub Actions before the latest format/texture changes. The new external-texture and streaming changes still need a clean build and an in-game Figura test. A successful C# build does not prove that Figura accepts the generated ZIP.
 
 ## Validation checklist
 
-Before calling this feature stable:
-
-- Build the full `.NET 10` solution with the repository's Windows GitHub Actions workflow.
-- Export a simple Outfit first, then a multi-part Outfit with several materials.
-- Import the ZIP through Figura on Minecraft 1.21.1 NeoForge.
-- Check scale, facing direction, root alignment, texture orientation, transparency, and atlas UV seams.
-- Test multiple outfits with duplicate display names and confirm files do not overwrite each other.
-- Only after static models work, add skeleton-aware parent transforms and animation conversion.
+- Build the full .NET 10 solution with the Windows GitHub Actions workflow.
+- Export a simple Outfit, then a multi-part Outfit with several materials.
+- Open the generated `.bbmodel` directly in Blockbench and confirm that all external textures load.
+- Put the generated ZIP in `.minecraft/figura/avatars` and confirm that Figura lists and loads it.
+- Check scale, facing direction, root alignment, texture orientation, transparency, and per-material texture assignment.
+- Compare the exported LOD0 triangle/vertex counts against the source DTO and compare each PNG's dimensions against its decoded source bitmap.
+- Only after static models load correctly, add skeleton-aware parent transforms, skinning, and animation conversion.
 
 The exporter is intended for local conversion of assets the user has access to. The generated avatar ZIP contains Fortnite-derived model and texture data; do not redistribute those files unless the relevant rights allow it.
