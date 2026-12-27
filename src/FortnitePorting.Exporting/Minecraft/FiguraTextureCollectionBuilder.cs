@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using CUE4Parse.UE4.Assets.Exports.Material;
 using CUE4Parse.UE4.Objects.Core.Math;
 using SkiaSharp;
@@ -9,12 +8,18 @@ using SkiaSharp;
 namespace FortnitePorting.Exporting.Minecraft;
 
 /// <summary>
-/// Retains each material's full-resolution diffuse texture as its own PNG.
-/// No atlas packing, dimension cap, downscaling, or lossy image encoding is used.
+/// Keeps each material's full-resolution diffuse map as an individual PNG.
+/// Bitmaps are encoded to a temporary working directory as soon as they are
+/// added, so a large outfit does not keep every decoded texture in RAM.
 /// </summary>
 public sealed class FiguraTextureCollectionBuilder : IDisposable
 {
-    private readonly Dictionary<string, SKBitmap> _textures = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, StoredTexture> _textures = new(StringComparer.Ordinal);
+    private readonly string _workingDirectory = Path.Combine(
+        Path.GetTempPath(),
+        "FortnitePorting-Figura",
+        Guid.NewGuid().ToString("N"));
+
     private TextureCollectionResult? _result;
     private bool _disposed;
 
@@ -40,30 +45,48 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
                 : throw new KeyNotFoundException($"Figura texture collection does not contain '{key}'.");
     }
 
+    /// <summary>
+    /// Takes ownership of bitmap and disposes it on every code path.
+    /// The stored PNG keeps the bitmap's full dimensions and pixel data losslessly.
+    /// </summary>
     public void AddTexture(string key, SKBitmap bitmap)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(bitmap);
 
-        if (bitmap.Width <= 0 || bitmap.Height <= 0)
+        try
+        {
+            if (bitmap.Width <= 0 || bitmap.Height <= 0)
+                throw new InvalidDataException($"Texture '{key}' has invalid dimensions.");
+
+            if (_textures.ContainsKey(key))
+                return;
+
+            Directory.CreateDirectory(_workingDirectory);
+
+            using var image = SKImage.FromBitmap(bitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+            if (data is null)
+                throw new InvalidDataException($"SkiaSharp failed to encode texture '{key}' as PNG.");
+
+            var index = _textures.Count;
+            var filePath = Path.Combine(_workingDirectory, $"fortnite_material_{index:D4}.png");
+            File.WriteAllBytes(filePath, data.ToArray());
+
+            _textures.Add(key, new StoredTexture(filePath, bitmap.Width, bitmap.Height));
+            _result = null;
+        }
+        finally
         {
             bitmap.Dispose();
-            throw new InvalidDataException($"Texture '{key}' has invalid dimensions.");
         }
-
-        if (_textures.ContainsKey(key))
-        {
-            bitmap.Dispose();
-            return;
-        }
-
-        _textures.Add(key, bitmap);
-        _result = null;
     }
 
     public void AddSolidColor(string key, FLinearColor? color)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
         var c = color?.ToFColor(true) ?? new FColor(255, 255, 255, 255);
         var skColor = new SKColor(c.R, c.G, c.B, c.A);
         var bitmap = new SKBitmap(16, 16, SKColorType.Rgba8888, SKAlphaType.Unpremul);
@@ -87,12 +110,6 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
 
         foreach (var pair in _textures)
         {
-            using var image = SKImage.FromBitmap(pair.Value);
-            using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-            if (data is null)
-                throw new InvalidDataException($"SkiaSharp failed to encode texture '{pair.Key}' as PNG.");
-
-            var png = data.ToArray();
             var fileName = $"fortnite_material_{index:D4}.png";
             var texture = new FiguraAvatarWriter.TextureAsset(
                 Name: $"Fortnite Material {index:D4}",
@@ -100,17 +117,13 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
                 RelativePath: $"../textures/{fileName}",
                 Width: pair.Value.Width,
                 Height: pair.Value.Height,
-                Png: png);
+                FilePath: pair.Value.FilePath);
 
             assets.Add(texture);
             references.Add(pair.Key, new TextureReference(index, pair.Value.Width, pair.Value.Height));
             index++;
         }
 
-        foreach (var bitmap in _textures.Values)
-            bitmap.Dispose();
-
-        _textures.Clear();
         _result = new TextureCollectionResult(assets, references);
         return _result;
     }
@@ -121,11 +134,23 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
             return;
 
         _disposed = true;
-
-        foreach (var bitmap in _textures.Values)
-            bitmap.Dispose();
-
         _textures.Clear();
         _result = null;
+
+        try
+        {
+            if (Directory.Exists(_workingDirectory))
+                Directory.Delete(_workingDirectory, recursive: true);
+        }
+        catch (IOException)
+        {
+            // Best-effort cleanup; the operating system can retry deletion later.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Best-effort cleanup; do not mask an otherwise successful export.
+        }
     }
+
+    private sealed record StoredTexture(string FilePath, int Width, int Height);
 }
