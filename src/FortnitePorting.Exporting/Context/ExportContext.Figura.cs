@@ -51,14 +51,14 @@ public partial class ExportContext
                 continue;
 
             var type = characterPart.GetEnumOrDefault("CharacterPartType", EFortCustomPartType.Head);
-            var meshKey = $\"{skeletalMesh.GetPathName()}::{partIndex}\";
+            var meshKey = $"{skeletalMesh.GetPathName()}::{partIndex}";
             var slotKeys = new Dictionary<int, string>();
 
             using (var dto = new SkeletalMeshDto(skeletalMesh, figuraOptions))
             {
                 for (var slot = 0; slot < dto.Materials.Length; slot++)
                 {
-                    var key = $\"{meshKey}::material::{slot}\";
+                    var key = $"{meshKey}::material::{slot}";
                     slotKeys[slot] = key;
 
                     var material = ResolveMaterial(dto.Materials[slot].Material);
@@ -68,11 +68,11 @@ public partial class ExportContext
                 }
             }
 
-            var defaultKey = $\"{meshKey}::default\";
+            var defaultKey = $"{meshKey}::default";
             textureBuilder.AddSolidColor(defaultKey, null);
 
             descriptors.Add(new FiguraPartDescriptor(
-                DisplayName: $\"{outfit.Name}_{type}_{partIndex}\",
+                DisplayName: $"{outfit.Name}_{type}_{partIndex}",
                 Mesh: skeletalMesh,
                 PartType: type,
                 MaterialKeys: slotKeys,
@@ -80,7 +80,7 @@ public partial class ExportContext
         }
 
         if (descriptors.Count == 0)
-            throw new InvalidOperationException($\"Outfit '{outfit.Name}' did not contain any exportable skeletal meshes.\");
+            throw new InvalidOperationException($"Outfit '{outfit.Name}' did not contain any exportable skeletal meshes.");
 
         var textureCollection = textureBuilder.Build();
         var outputParts = new List<FiguraAvatarWriter.MeshPart>(descriptors.Count);
@@ -208,7 +208,7 @@ public partial class ExportContext
             }
             catch (Exception exception)
             {
-                Log.Warning(exception, \"Could not decode diffuse texture for Figura material {Material}; using its base-color tint\", material?.Name ?? \"Unknown\");
+                Log.Warning(exception, "Could not decode diffuse texture for Figura material {Material}; using its base-color tint", material?.Name ?? "Unknown");
             }
         }
 
