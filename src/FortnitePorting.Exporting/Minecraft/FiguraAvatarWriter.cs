@@ -4,18 +4,19 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
-using System.Text;
 using System.Text.Json;
 
 namespace FortnitePorting.Exporting.Minecraft;
 
 /// <summary>
 /// Creates local Figura avatars from Blockbench Generic Model projects.
-/// The avatar ZIP contains avatar.json, a .bbmodel, and lossless original-size
-/// PNG texture files referenced by relative paths inside the avatar directory.
+/// Texture payloads are streamed from temporary PNG files into the avatar ZIP
+/// so high-resolution texture sets do not have to remain resident in memory.
 /// </summary>
 public static class FiguraAvatarWriter
 {
+    private const long MaximumUncompressedAvatarBytes = 1L << 30;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = false
@@ -52,7 +53,7 @@ public static class FiguraAvatarWriter
         string RelativePath,
         int Width,
         int Height,
-        byte[] Png);
+        string FilePath);
 
     /// <summary>
     /// Builds a Blockbench 5.0 Generic Model project using the v5 groups/outliner
@@ -166,11 +167,12 @@ public static class FiguraAvatarWriter
             textures = textureModels
         };
 
-        return JsonSerializer.SerializeToUtf8Bytes(model, JsonOptions);
+        return System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(model, JsonOptions);
     }
 
     /// <summary>
-    /// Creates a Figura avatar ZIP with streamed texture entries.
+    /// Creates a Figura avatar ZIP. Texture PNGs are copied as streams.
+    /// The uncompressed payload is capped at 1 GiB for predictable local use.
     /// </summary>
     public static void WriteAvatar(
         string outputPath,
@@ -195,6 +197,17 @@ public static class FiguraAvatarWriter
         if (icon.Length > 0)
             ValidatePng(icon, null, null);
 
+        long uncompressedBytes = blockbenchModel.Length + icon.LongLength;
+        foreach (var texture in textures)
+        {
+            ValidateTexture(texture);
+            uncompressedBytes = checked(uncompressedBytes + new FileInfo(texture.FilePath).Length);
+        }
+
+        if (uncompressedBytes > MaximumUncompressedAvatarBytes)
+            throw new InvalidDataException(
+                $"This Figura avatar exceeds the configured 1 GiB local export limit ({uncompressedBytes:N0} bytes).");
+
         var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
@@ -212,14 +225,10 @@ public static class FiguraAvatarWriter
                 }, JsonOptions);
 
                 WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);
-                WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel.ToArray(), CompressionLevel.Optimal);
+                WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel, CompressionLevel.Optimal);
 
                 foreach (var texture in textures)
-                {
-                    ValidateTexture(texture);
-                    // PNG is already compressed; avoid spending time trying to deflate it again.
-                    WriteEntry(archive, texture.EntryPath, texture.Png, CompressionLevel.NoCompression);
-                }
+                    WriteFileEntry(archive, texture.EntryPath, texture.FilePath);
 
                 if (icon.Length > 0)
                     WriteEntry(archive, "avatar.png", icon, CompressionLevel.NoCompression);
@@ -330,6 +339,7 @@ public static class FiguraAvatarWriter
         ArgumentException.ThrowIfNullOrWhiteSpace(texture.Name);
         ArgumentException.ThrowIfNullOrWhiteSpace(texture.EntryPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(texture.RelativePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(texture.FilePath);
 
         if (texture.Width <= 0 || texture.Height <= 0)
             throw new InvalidDataException($"Texture '{texture.Name}' has invalid dimensions.");
@@ -345,7 +355,29 @@ public static class FiguraAvatarWriter
             modelPath.Split('/', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(segment => segment is "." or ".."))
             throw new InvalidDataException($"Texture model path '{texture.RelativePath}' must resolve from models/ to textures/.");
 
-        ValidatePng(texture.Png, texture.Width, texture.Height);
+        if (!File.Exists(texture.FilePath))
+            throw new FileNotFoundException($"Texture file for '{texture.Name}' does not exist.", texture.FilePath);
+
+        ValidatePngFile(texture.FilePath, texture.Width, texture.Height);
+    }
+
+    private static void ValidatePngFile(string path, int expectedWidth, int expectedHeight)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Span<byte> header = stackalloc byte[24];
+        if (stream.Length < header.Length)
+            throw new InvalidDataException($"Texture '{path}' is not a valid PNG.");
+
+        stream.ReadExactly(header);
+        ReadOnlySpan<byte> signature = [137, 80, 78, 71, 13, 10, 26, 10];
+        if (!header[..8].SequenceEqual(signature))
+            throw new InvalidDataException($"Texture '{path}' is not a valid PNG.");
+
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[16..20]);
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header[20..24]);
+        if (width != expectedWidth || height != expectedHeight)
+            throw new InvalidDataException(
+                $"PNG dimensions are {width}x{height}; expected {expectedWidth}x{expectedHeight}.");
     }
 
     private static int ParentTypeOrder(string parentType) => parentType switch
@@ -379,14 +411,14 @@ public static class FiguraAvatarWriter
             throw new InvalidDataException("The Blockbench project contains no registered textures.");
     }
 
-    private static void ValidatePng(byte[] png, int? expectedWidth, int? expectedHeight)
+    private static void ValidatePng(ReadOnlySpan<byte> png, int? expectedWidth, int? expectedHeight)
     {
         ReadOnlySpan<byte> signature = [137, 80, 78, 71, 13, 10, 26, 10];
-        if (png.Length < 24 || !png.AsSpan(0, 8).SequenceEqual(signature))
-            throw new InvalidDataException("The avatar texture/icon must be a valid PNG image.");
+        if (png.Length < 24 || !png[..8].SequenceEqual(signature))
+            throw new InvalidDataException("The avatar icon must be a valid PNG image.");
 
-        var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4));
-        var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4));
+        var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png[16..20]);
+        var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png[20..24]);
 
         if ((expectedWidth.HasValue && width != expectedWidth.Value) ||
             (expectedHeight.HasValue && height != expectedHeight.Value))
@@ -394,11 +426,19 @@ public static class FiguraAvatarWriter
                 $"PNG dimensions are {width}x{height}; expected {expectedWidth}x{expectedHeight}.");
     }
 
-    private static void WriteEntry(ZipArchive archive, string name, byte[] bytes, CompressionLevel compression)
+    private static void WriteEntry(ZipArchive archive, string name, ReadOnlySpan<byte> bytes, CompressionLevel compression)
     {
         var entry = archive.CreateEntry(name, compression);
         using var output = entry.Open();
-        output.Write(bytes, 0, bytes.Length);
+        output.Write(bytes);
+    }
+
+    private static void WriteFileEntry(ZipArchive archive, string name, string filePath)
+    {
+        var entry = archive.CreateEntry(name, CompressionLevel.NoCompression);
+        using var output = entry.Open();
+        using var input = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
+        input.CopyTo(output, 1024 * 1024);
     }
 
     private static string NewUuid() => Guid.NewGuid().ToString("D");
