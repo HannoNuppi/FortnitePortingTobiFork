@@ -136,7 +136,7 @@ public partial class ExportContext
         return parts;
     }
 
-    private static UMaterialInterface? ResolveMaterial(CUE4Parse.UE4.Objects.UObject.FPackageIndex? materialIndex)
+    private static UMaterialInterface? ResolveMaterial(global::CUE4Parse.UE4.Objects.UObject.FPackageIndex? materialIndex)
     {
         if (materialIndex is { } index && index.TryLoad(out UMaterialInterface material))
             return material;
