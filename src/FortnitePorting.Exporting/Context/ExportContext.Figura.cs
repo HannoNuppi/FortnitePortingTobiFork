@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
 using CUE4Parse_Conversion.Dto;
+using CUE4Parse_Conversion.Options;
 using CUE4Parse_Conversion.Textures;
 using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.Material;
@@ -15,6 +16,7 @@ using CUE4Parse.Utils;
 using FortnitePorting.CUE4Parse.Extensions;
 using FortnitePorting.CUE4Parse.Models.Fortnite.Enums;
 using FortnitePorting.Exporting.Minecraft;
+using FortnitePorting.Exporting.Models;
 using Serilog;
 
 namespace FortnitePorting.Exporting.Context;
@@ -34,6 +36,7 @@ public partial class ExportContext
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
 
         var characterParts = ResolveOutfitParts(outfit);
+        var figuraOptions = CreateFiguraExportOptions();
         var descriptors = new List<FiguraPartDescriptor>();
 
         using var textureBuilder = new FiguraTextureCollectionBuilder();
@@ -51,7 +54,7 @@ public partial class ExportContext
             var meshKey = $\"{skeletalMesh.GetPathName()}::{partIndex}\";
             var slotKeys = new Dictionary<int, string>();
 
-            using (var dto = new SkeletalMeshDto(skeletalMesh, FileExportOptions))
+            using (var dto = new SkeletalMeshDto(skeletalMesh, figuraOptions))
             {
                 for (var slot = 0; slot < dto.Materials.Length; slot++)
                 {
@@ -86,7 +89,7 @@ public partial class ExportContext
         {
             CancellationToken.ThrowIfCancellationRequested();
 
-            using var dto = new SkeletalMeshDto(descriptor.Mesh, FileExportOptions);
+            using var dto = new SkeletalMeshDto(descriptor.Mesh, figuraOptions);
 
             FiguraTextureCollectionBuilder.TextureReference ResolveTexture(int materialIndex)
             {
@@ -123,6 +126,20 @@ public partial class ExportContext
             avatarName: outfit.Name,
             blockbenchModel: blockbenchModel,
             textures: textureCollection.Textures);
+    }
+
+    private ExportOptions CreateFiguraExportOptions()
+    {
+        // Do not inherit a user-selected reduced mesh quality for this target.
+        // Figura receives the highest-detail non-Nanite LOD and PNG textures.
+        return new ExportSettings
+        {
+            CompressionFormat = Meta.Settings.CompressionFormat,
+            ImageFormat = EImageFormat.PNG,
+            MeshFormat = Meta.Settings.MeshFormat,
+            MeshQuality = EMeshQuality.All,
+            ExportNanite = false
+        }.CreateExportOptions();
     }
 
     private static UObject[] ResolveOutfitParts(UObject outfit)
@@ -180,7 +197,7 @@ public partial class ExportContext
         {
             try
             {
-                var decoded = diffuseTexture.Decode(FileExportOptions);
+                var decoded = diffuseTexture.Decode(figuraOptions);
                 if (decoded is not null)
                 {
                     // Preserve decoded source dimensions. The collection builder
