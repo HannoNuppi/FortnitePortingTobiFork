@@ -334,16 +334,16 @@ public static class FiguraAvatarWriter
         if (texture.Width <= 0 || texture.Height <= 0)
             throw new InvalidDataException($"Texture '{texture.Name}' has invalid dimensions.");
 
-        var archivePath = texture.EntryPath.Replace('\\\\', '/');
+        var archivePath = texture.EntryPath.Replace('\\', '/');
         if (Path.IsPathRooted(archivePath) ||
             archivePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment is "." or ".."))
             throw new InvalidDataException($"Texture archive path '{texture.EntryPath}' is not a safe relative path.");
 
-        var modelPath = texture.RelativePath.Replace('\\\\', '/');
+        var modelPath = texture.RelativePath.Replace('\\', '/');
         if (Path.IsPathRooted(modelPath) ||
             !modelPath.StartsWith("../textures/", StringComparison.Ordinal) ||
             modelPath.Split('/', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(segment => segment is "." or ".."))
-            throw new InvalidDataException($"Texture model path '{texture.RelativePath}' must resolve from models/ to textures/.
+            throw new InvalidDataException($"Texture model path '{texture.RelativePath}' must resolve from models/ to textures/.");
 
         ValidatePng(texture.Png, texture.Width, texture.Height);
     }
