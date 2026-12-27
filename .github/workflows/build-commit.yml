@@ -37,7 +37,7 @@ jobs:
         run: dotnet restore ./src/FortnitePorting.slnx
 
       - name: Build solution
-        run: dotnet build ./src/FortnitePorting.slnx --configuration Release --no-restore
+        run: dotnet build ./src/FortnitePorting.slnx --configuration Release --no-restore --maxcpucount:1
 
       - name: Set build version
         shell: pwsh
@@ -53,6 +53,7 @@ jobs:
           --self-contained true
           --runtime win-x64
           --output ./Release
+          --maxcpucount:1
           -p:PublishSingleFile=true
           -p:DebugType=None
           -p:DebugSymbols=false
