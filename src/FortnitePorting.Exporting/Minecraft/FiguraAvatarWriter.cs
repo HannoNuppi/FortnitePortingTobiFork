@@ -98,7 +98,7 @@ public static class FiguraAvatarWriter
                 uv_height = texture.Height,
                 visible = true,
                 saved = true,
-                internal_ = false
+                @internal = false
             });
         }
 
@@ -334,17 +334,16 @@ public static class FiguraAvatarWriter
         if (texture.Width <= 0 || texture.Height <= 0)
             throw new InvalidDataException($"Texture '{texture.Name}' has invalid dimensions.");
 
-        if (Path.IsPathRooted(texture.EntryPath) ||
-            texture.EntryPath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment == ".."))
+        var archivePath = texture.EntryPath.Replace('\\\\', '/');
+        if (Path.IsPathRooted(archivePath) ||
+            archivePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment is "." or ".."))
             throw new InvalidDataException($"Texture archive path '{texture.EntryPath}' is not a safe relative path.");
 
-        if (Path.IsPathRooted(texture.RelativePath) ||
-            texture.RelativePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment is not (".." or ".")))
-        {
-            // The relative reference may contain ordinary file segments as well as the one expected parent segment.
-            if (Path.IsPathRooted(texture.RelativePath))
-                throw new InvalidDataException($"Texture model path '{texture.RelativePath}' must be relative.");
-        }
+        var modelPath = texture.RelativePath.Replace('\\\\', '/');
+        if (Path.IsPathRooted(modelPath) ||
+            !modelPath.StartsWith("../textures/", StringComparison.Ordinal) ||
+            modelPath.Split('/', StringSplitOptions.RemoveEmptyEntries).Skip(1).Any(segment => segment is "." or ".."))
+            throw new InvalidDataException($"Texture model path '{texture.RelativePath}' must resolve from models/ to textures/.
 
         ValidatePng(texture.Png, texture.Width, texture.Height);
     }
