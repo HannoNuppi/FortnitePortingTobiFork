@@ -10,8 +10,9 @@ using System.Text.Json;
 namespace FortnitePorting.Exporting.Minecraft;
 
 /// <summary>
-/// Creates local Figura avatars from generated Blockbench mesh data.
-/// Figura loads a ZIP avatar containing avatar.json and one or more .bbmodel files.
+/// Creates local Figura avatars from Blockbench Generic Model projects.
+/// The avatar ZIP contains avatar.json, a .bbmodel, and lossless original-size
+/// PNG texture files referenced by relative paths inside the avatar directory.
 /// </summary>
 public static class FiguraAvatarWriter
 {
@@ -30,18 +31,11 @@ public static class FiguraAvatarWriter
         "LeftLeg"
     };
 
-    /// <summary>
-    /// A face uses three or four vertex indices and one UV coordinate per corner.
-    /// UVs are expressed in pixels in the combined texture atlas.
-    /// </summary>
     public sealed record MeshFace(
         IReadOnlyList<int> VertexIndices,
-        IReadOnlyList<Vector2> Uvs);
+        IReadOnlyList<Vector2> Uvs,
+        int TextureIndex = 0);
 
-    /// <summary>
-    /// Vertices must already be in Blockbench model coordinates, relative to
-    /// the named Figura parent type (for example, Head or Body).
-    /// </summary>
     public sealed record MeshPart(
         string Name,
         string ParentType,
@@ -49,36 +43,72 @@ public static class FiguraAvatarWriter
         IReadOnlyList<MeshFace> Faces);
 
     /// <summary>
-    /// Builds a Blockbench 4.10 free-format project with native mesh elements.
-    /// The one combined PNG texture is embedded into the project.
+    /// A lossless PNG texture stored as a separate file inside the avatar ZIP.
+    /// RelativePath is relative to models/fortnite_outfit.bbmodel.
+    /// </summary>
+    public sealed record TextureAsset(
+        string Name,
+        string EntryPath,
+        string RelativePath,
+        int Width,
+        int Height,
+        byte[] Png);
+
+    /// <summary>
+    /// Builds a Blockbench 5.0 Generic Model project using the v5 groups/outliner
+    /// layout understood by Figura 0.1.6 and later.
     /// </summary>
     public static byte[] BuildBlockbenchModel(
         string modelName,
-        int textureWidth,
-        int textureHeight,
-        ReadOnlySpan<byte> texturePng,
+        IReadOnlyList<TextureAsset> textures,
         IReadOnlyCollection<MeshPart> parts)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelName);
+        ArgumentNullException.ThrowIfNull(textures);
         ArgumentNullException.ThrowIfNull(parts);
 
-        if (textureWidth is < 1 or > 8192 || textureHeight is < 1 or > 8192)
-            throw new ArgumentOutOfRangeException(nameof(textureWidth), "Texture dimensions must be between 1 and 8192.");
+        if (textures.Count == 0)
+            throw new InvalidDataException("A Figura model must contain at least one texture.");
 
         if (parts.Count == 0)
             throw new InvalidDataException("A Figura model must contain at least one mesh part.");
 
-        var png = texturePng.ToArray();
-        ValidatePng(png, textureWidth, textureHeight);
+        var textureEntries = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var textureModels = new List<object>(textures.Count);
 
-        var textureUuid = NewUuid();
+        for (var index = 0; index < textures.Count; index++)
+        {
+            var texture = textures[index];
+            ValidateTexture(texture);
+
+            if (!textureEntries.Add(texture.EntryPath))
+                throw new InvalidDataException($"Duplicate Figura texture archive path '{texture.EntryPath}'.");
+
+            textureModels.Add(new
+            {
+                uuid = NewUuid(),
+                name = texture.Name,
+                id = index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                relative_path = texture.RelativePath,
+                folder = "",
+                @namespace = "",
+                width = texture.Width,
+                height = texture.Height,
+                uv_width = texture.Width,
+                uv_height = texture.Height,
+                visible = true,
+                saved = true,
+                internal_ = false
+            });
+        }
+
+        foreach (var part in parts)
+            ValidatePart(part, textures.Count);
+
         var groupedParts = parts
             .GroupBy(part => part.ParentType, StringComparer.Ordinal)
             .OrderBy(group => ParentTypeOrder(group.Key))
             .ToArray();
-
-        foreach (var part in parts)
-            ValidatePart(part);
 
         var elements = new List<object>();
         var groups = new List<object>();
@@ -96,7 +126,6 @@ public static class FiguraAvatarWriter
                 elements.Add(CreateMeshElement(part, elementUuid));
             }
 
-            // Figura detects special parent behaviour from the exact group name.
             groups.Add(new
             {
                 name = parentGroup.Key,
@@ -108,6 +137,7 @@ public static class FiguraAvatarWriter
                 export = true
             });
 
+            // Blockbench 5.0 stores hierarchy separately from group metadata.
             outliner.Add(new
             {
                 uuid = parentUuid,
@@ -116,77 +146,50 @@ public static class FiguraAvatarWriter
             });
         }
 
-        var textureSource = "data:image/png;base64," + Convert.ToBase64String(png);
         var model = new
         {
             meta = new
             {
-                format_version = "4.10",
+                format_version = "5.0",
                 model_format = "free",
                 box_uv = false
             },
             name = modelName,
             resolution = new
             {
-                width = textureWidth,
-                height = textureHeight
+                width = 16,
+                height = 16
             },
             elements,
             groups,
             outliner,
-            textures = new[]
-            {
-                new
-                {
-                    uuid = textureUuid,
-                    name = "Fortnite Outfit Atlas",
-                    id = "fortnite_outfit",
-                    path = "fortnite_outfit.png",
-                    folder = "",
-                    @namespace = "",
-                    group = (string?)null,
-                    width = textureWidth,
-                    height = textureHeight,
-                    uv_width = textureWidth,
-                    uv_height = textureHeight,
-                    mode = "bitmap",
-                    visible = true,
-                    saved = true,
-                    internal_ = true,
-                    source = textureSource
-                }
-            }
+            textures = textureModels
         };
 
-        // Blockbench expects the texture flag to be named "internal", not "internal_".
-        // Rename only that property after serializing the strongly typed anonymous object.
-        var json = JsonSerializer.SerializeToNode(model, JsonOptions)
-            ?? throw new InvalidDataException("Failed to serialize Blockbench model.");
-        var texture = json["textures"]?[0] as System.Text.Json.Nodes.JsonObject
-            ?? throw new InvalidDataException("Serialized model is missing its texture.");
-        texture["internal"] = texture["internal_"]?.DeepClone();
-        texture.Remove("internal_");
-
-        return Encoding.UTF8.GetBytes(json.ToJsonString(JsonOptions));
+        return JsonSerializer.SerializeToUtf8Bytes(model, JsonOptions);
     }
 
     /// <summary>
-    /// Creates a Figura avatar ZIP. The supplied Blockbench project is stored
-    /// at models/fortnite_outfit.bbmodel and its texture is already embedded.
+    /// Creates a Figura avatar ZIP with streamed texture entries.
     /// </summary>
     public static void WriteAvatar(
         string outputPath,
         string avatarName,
         ReadOnlySpan<byte> blockbenchModel,
+        IReadOnlyList<TextureAsset> textures,
         ReadOnlySpan<byte> iconPng = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(avatarName);
+        ArgumentNullException.ThrowIfNull(textures);
 
         if (!outputPath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Figura avatars are exported as .zip files.", nameof(outputPath));
 
         ValidateBlockbenchModel(blockbenchModel);
+
+        if (textures.Count == 0)
+            throw new InvalidDataException("The avatar has no texture files.");
 
         var icon = iconPng.ToArray();
         if (icon.Length > 0)
@@ -207,11 +210,19 @@ public static class FiguraAvatarWriter
                     name = avatarName,
                     description = "Imported from Fortnite Porting"
                 }, JsonOptions);
-                WriteEntry(archive, "avatar.json", metadata);
-                WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel.ToArray());
+
+                WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);
+                WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel.ToArray(), CompressionLevel.Optimal);
+
+                foreach (var texture in textures)
+                {
+                    ValidateTexture(texture);
+                    // PNG is already compressed; avoid spending time trying to deflate it again.
+                    WriteEntry(archive, texture.EntryPath, texture.Png, CompressionLevel.NoCompression);
+                }
 
                 if (icon.Length > 0)
-                    WriteEntry(archive, "avatar.png", icon);
+                    WriteEntry(archive, "avatar.png", icon, CompressionLevel.NoCompression);
             }
 
             File.Move(temporaryPath, outputPath, overwrite: true);
@@ -254,7 +265,7 @@ public static class FiguraAvatarWriter
             {
                 vertices = faceVertices,
                 uv = faceUvs,
-                texture = 0
+                texture = face.TextureIndex
             });
         }
 
@@ -273,7 +284,7 @@ public static class FiguraAvatarWriter
         };
     }
 
-    private static void ValidatePart(MeshPart part)
+    private static void ValidatePart(MeshPart part, int textureCount)
     {
         ArgumentNullException.ThrowIfNull(part);
         ArgumentException.ThrowIfNullOrWhiteSpace(part.Name);
@@ -302,12 +313,40 @@ public static class FiguraAvatarWriter
             if (face.VertexIndices.Any(index => index < 0 || index >= part.Vertices.Count))
                 throw new InvalidDataException($"Mesh part '{part.Name}' contains an out-of-range vertex index.");
 
+            if (face.TextureIndex < 0 || face.TextureIndex >= textureCount)
+                throw new InvalidDataException($"Mesh part '{part.Name}' references missing texture index {face.TextureIndex}.");
+
             foreach (var uv in face.Uvs)
             {
                 if (!float.IsFinite(uv.X) || !float.IsFinite(uv.Y))
                     throw new InvalidDataException($"Mesh part '{part.Name}' contains a non-finite UV coordinate.");
             }
         }
+    }
+
+    private static void ValidateTexture(TextureAsset texture)
+    {
+        ArgumentNullException.ThrowIfNull(texture);
+        ArgumentException.ThrowIfNullOrWhiteSpace(texture.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(texture.EntryPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(texture.RelativePath);
+
+        if (texture.Width <= 0 || texture.Height <= 0)
+            throw new InvalidDataException($"Texture '{texture.Name}' has invalid dimensions.");
+
+        if (Path.IsPathRooted(texture.EntryPath) ||
+            texture.EntryPath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment == ".."))
+            throw new InvalidDataException($"Texture archive path '{texture.EntryPath}' is not a safe relative path.");
+
+        if (Path.IsPathRooted(texture.RelativePath) ||
+            texture.RelativePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(segment => segment is not (".." or ".")))
+        {
+            // The relative reference may contain ordinary file segments as well as the one expected parent segment.
+            if (Path.IsPathRooted(texture.RelativePath))
+                throw new InvalidDataException($"Texture model path '{texture.RelativePath}' must be relative.");
+        }
+
+        ValidatePng(texture.Png, texture.Width, texture.Height);
     }
 
     private static int ParentTypeOrder(string parentType) => parentType switch
@@ -331,14 +370,14 @@ public static class FiguraAvatarWriter
 
         if (!root.TryGetProperty("meta", out var meta) ||
             !meta.TryGetProperty("format_version", out var version) ||
-            version.GetString() != "4.10")
-            throw new InvalidDataException("The supplied model is not a Blockbench 4.10 project.");
+            version.GetString() != "5.0")
+            throw new InvalidDataException("The supplied model is not a Blockbench 5.0 project.");
 
         if (!root.TryGetProperty("elements", out var elements) || elements.GetArrayLength() == 0)
             throw new InvalidDataException("The Blockbench project contains no mesh elements.");
 
         if (!root.TryGetProperty("textures", out var textures) || textures.GetArrayLength() == 0)
-            throw new InvalidDataException("The Blockbench project contains no embedded texture.");
+            throw new InvalidDataException("The Blockbench project contains no registered textures.");
     }
 
     private static void ValidatePng(byte[] png, int? expectedWidth, int? expectedHeight)
@@ -350,15 +389,15 @@ public static class FiguraAvatarWriter
         var width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16, 4));
         var height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20, 4));
 
-        if (expectedWidth.HasValue && width != expectedWidth.Value ||
-            expectedHeight.HasValue && height != expectedHeight.Value)
+        if ((expectedWidth.HasValue && width != expectedWidth.Value) ||
+            (expectedHeight.HasValue && height != expectedHeight.Value))
             throw new InvalidDataException(
                 $"PNG dimensions are {width}x{height}; expected {expectedWidth}x{expectedHeight}.");
     }
 
-    private static void WriteEntry(ZipArchive archive, string name, byte[] bytes)
+    private static void WriteEntry(ZipArchive archive, string name, byte[] bytes, CompressionLevel compression)
     {
-        var entry = archive.CreateEntry(name, CompressionLevel.Optimal);
+        var entry = archive.CreateEntry(name, compression);
         using var output = entry.Open();
         output.Write(bytes, 0, bytes.Length);
     }
