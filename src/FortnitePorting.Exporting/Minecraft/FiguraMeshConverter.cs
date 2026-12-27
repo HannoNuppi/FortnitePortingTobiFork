@@ -8,26 +8,23 @@ using FortnitePorting.CUE4Parse.Models.Fortnite.Enums;
 namespace FortnitePorting.Exporting.Minecraft;
 
 /// <summary>
-/// Converts the first useful LOD from a Fortnite skeletal mesh DTO into a
-/// static Figura mesh. Bone weights are intentionally not baked into a rig yet:
-/// the initial milestone is a static outfit model attached to Figura player
-/// parent types. Animation and per-bone deformation are separate milestones.
+/// Converts the highest-detail non-Nanite LOD (LOD0 in the normal Unreal LOD
+/// ordering) into a static Figura mesh. Every supplied vertex and triangle is
+/// retained; no mesh decimation or vertex welding is performed.
 /// </summary>
 public static class FiguraMeshConverter
 {
     /// <summary>
     /// Converts the DTO's triangle sections into Blockbench mesh data.
     ///
-    /// The UV remapper receives the material slot and a normalized Unreal UV.
-    /// It must return pixel coordinates inside the final combined atlas.
-    /// Without a remapper, UVs are scaled across the full atlas.
+    /// The UV remapper receives a material slot and a normalized Unreal UV.
+    /// It must return pixel coordinates in that material's own texture.
     /// </summary>
     public static FiguraAvatarWriter.MeshPart Convert(
         SkeletalMeshDto source,
         string name,
         EFortCustomPartType partType,
-        int atlasWidth,
-        int atlasHeight,
+        Func<int, int>? textureIndexResolver = null,
         Func<int, Vector2, Vector2>? remapUv = null,
         float unrealCentimetersToBlockbenchPixels = 0.16f,
         bool flipV = true,
@@ -35,9 +32,6 @@ public static class FiguraMeshConverter
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
-
-        if (atlasWidth <= 0 || atlasHeight <= 0)
-            throw new ArgumentOutOfRangeException(nameof(atlasWidth), "Atlas dimensions must be positive.");
 
         if (!float.IsFinite(unrealCentimetersToBlockbenchPixels) ||
             unrealCentimetersToBlockbenchPixels <= 0f)
@@ -77,6 +71,11 @@ public static class FiguraMeshConverter
                 throw new InvalidOperationException(
                     $"Skeletal mesh '{source.Name}' contains an invalid section index range.");
 
+            var textureIndex = textureIndexResolver?.Invoke(section.MaterialIndex) ?? 0;
+            if (textureIndex < 0)
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' resolved material slot {section.MaterialIndex} to an invalid texture index.");
+
             for (var faceIndex = 0; faceIndex < section.NumFaces; faceIndex++)
             {
                 var indexOffset = section.FirstIndex + faceIndex * 3;
@@ -90,7 +89,7 @@ public static class FiguraMeshConverter
 
                 var indices = reverseWinding ? new[] { a, c, b } : new[] { a, b, c };
                 var uvs = reverseWinding ? new[] { uvA, uvC, uvB } : new[] { uvA, uvB, uvC };
-                faces.Add(new FiguraAvatarWriter.MeshFace(indices, uvs));
+                faces.Add(new FiguraAvatarWriter.MeshFace(indices, uvs, textureIndex));
             }
         }
 
@@ -110,7 +109,7 @@ public static class FiguraMeshConverter
 
             var normalized = new Vector2(u, flipV ? 1f - v : v);
             var pixel = remapUv is null
-                ? new Vector2(normalized.X * atlasWidth, normalized.Y * atlasHeight)
+                ? normalized
                 : remapUv(materialIndex, normalized);
 
             if (!float.IsFinite(pixel.X) || !float.IsFinite(pixel.Y))
