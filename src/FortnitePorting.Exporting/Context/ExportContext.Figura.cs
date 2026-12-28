@@ -64,7 +64,7 @@ public partial class ExportContext
                     var material = ResolveMaterial(dto.Materials[slot].Material);
                     material = ResolveMaterialOverride(characterPart, slot) ?? material;
 
-                    AddMaterialTexture(textureBuilder, key, material);
+                    AddMaterialTexture(textureBuilder, key, material, figuraOptions);
                 }
             }
 
@@ -184,7 +184,7 @@ public partial class ExportContext
         return null;
     }
 
-    private void AddMaterialTexture(FiguraTextureCollectionBuilder textures, string key, UMaterialInterface? material)
+    private void AddMaterialTexture(FiguraTextureCollectionBuilder textures, string key, UMaterialInterface? material, ExportOptions exportOptions)
     {
         var parameters = new CMaterialParams2();
         material?.GetParams(parameters, EMaterialDepth.AllLayers);
@@ -197,7 +197,7 @@ public partial class ExportContext
         {
             try
             {
-                var decoded = diffuseTexture.Decode(figuraOptions);
+                var decoded = diffuseTexture.Decode(exportOptions);
                 if (decoded is not null)
                 {
                     // Preserve decoded source dimensions. The collection builder
