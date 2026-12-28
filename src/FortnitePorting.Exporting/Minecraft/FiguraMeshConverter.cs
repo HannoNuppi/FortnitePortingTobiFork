@@ -9,19 +9,36 @@ using FortnitePorting.CUE4Parse.Models.Fortnite.Enums;
 namespace FortnitePorting.Exporting.Minecraft;
 
 /// <summary>
-/// Converts the highest-detail non-Nanite LOD (LOD0 in the normal Unreal LOD
-/// ordering) into a static Figura mesh. Every supplied vertex and triangle is
-/// retained; no mesh decimation or vertex welding is performed.
+/// Converts the highest-detail non-Nanite LOD into native Figura meshes.
+/// Geometry is retained at full resolution, then triangles are assigned to
+/// Figura's six standard player joints using the source skin weights.
 /// </summary>
 public static class FiguraMeshConverter
 {
+    private const int BodyAnchor = 0;
+    private const int HeadAnchor = 1;
+    private const int RightArmAnchor = 2;
+    private const int LeftArmAnchor = 3;
+    private const int RightLegAnchor = 4;
+    private const int LeftLegAnchor = 5;
+    private const int AnchorCount = 6;
+
+    private sealed class AnchorMeshBuilder(string parentType)
+    {
+        public string ParentType { get; } = parentType;
+        public List<Vector3> Vertices { get; } = [];
+        public List<FiguraAvatarWriter.MeshFace> Faces { get; } = [];
+        public Dictionary<int, int> SourceToLocalVertex { get; } = [];
+    }
+
+    private readonly record struct AnchorWeight(int AnchorIndex, float Weight);
+
     /// <summary>
-    /// Converts the DTO's triangle sections into Blockbench mesh data.
-    ///
-    /// The UV remapper receives a material slot and a normalized Unreal UV.
-    /// It must return pixel coordinates in that material's own texture.
+    /// Converts the DTO into up to six meshes, one for each Minecraft player joint.
+    /// The reference pose is baked into the Minecraft neutral pose. Figura then
+    /// applies its native Head/Body/Arm/Leg transforms during normal rendering.
     /// </summary>
-    public static FiguraAvatarWriter.MeshPart Convert(
+    public static IReadOnlyList<FiguraAvatarWriter.MeshPart> Convert(
         SkeletalMeshDto source,
         string name,
         EFortCustomPartType partType,
@@ -49,33 +66,49 @@ public static class FiguraMeshConverter
 
         var boneAnchorIndices = BuildBoneAnchorMap(source.Bones);
         var boneComponentTransforms = BuildBoneComponentTransforms(source.Bones);
-        var skinningPivots = BuildSkinningPivots(
+        var sourcePivots = BuildAnchorSourcePivots(
             source.Bones,
             boneAnchorIndices,
             boneComponentTransforms,
             unrealCentimetersToBlockbenchPixels,
             rotate180Degrees);
-        var skinningBindRotations = BuildSkinningBindRotations(
+        var inverseBindRotations = BuildAnchorInverseBindRotations(
             source.Bones,
             boneAnchorIndices,
             boneComponentTransforms);
+        var targetPivots = BuildAnchorTargetPivots();
 
-        var vertexSkinning = new IReadOnlyList<FiguraAvatarWriter.SkinningWeight>[lod.Vertices.Length];
-        var vertices = new List<Vector3>(lod.Vertices.Length);
+        var vertices = new Vector3[lod.Vertices.Length];
+        var vertexWeights = new IReadOnlyList<AnchorWeight>[lod.Vertices.Length];
+
         for (var vertexIndex = 0; vertexIndex < lod.Vertices.Length; vertexIndex++)
         {
             var vertex = lod.Vertices[vertexIndex];
-            // Convert the Fortnite local axes into Blockbench coordinates, with Y up.
-            var position = ConvertPosition(vertex.Position, unrealCentimetersToBlockbenchPixels, rotate180Degrees);
+            var sourcePosition = ConvertPosition(
+                vertex.Position,
+                unrealCentimetersToBlockbenchPixels,
+                rotate180Degrees);
 
-            if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
-                throw new InvalidOperationException($"Skeletal mesh '{source.Name}' contains a non-finite vertex.");
+            if (!float.IsFinite(sourcePosition.X) ||
+                !float.IsFinite(sourcePosition.Y) ||
+                !float.IsFinite(sourcePosition.Z))
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' contains a non-finite vertex.");
 
-            vertices.Add(position);
-            vertexSkinning[vertexIndex] = BuildVertexSkinning(vertex.Influences, boneAnchorIndices);
+            var weights = BuildVertexWeights(vertex.Influences, boneAnchorIndices);
+            vertexWeights[vertexIndex] = weights;
+            vertices[vertexIndex] = RetargetReferencePose(
+                sourcePosition,
+                weights,
+                sourcePivots,
+                inverseBindRotations,
+                targetPivots);
         }
 
-        var faces = new List<FiguraAvatarWriter.MeshFace>();
+        var builders = new AnchorMeshBuilder[AnchorCount];
+        for (var anchor = 0; anchor < AnchorCount; anchor++)
+            builders[anchor] = new AnchorMeshBuilder(ParentTypeForAnchor(anchor));
+
         foreach (var section in lod.Sections)
         {
             if (section.NumFaces <= 0)
@@ -103,29 +136,48 @@ public static class FiguraMeshConverter
                 var b = CheckedIndex(lod.Indices[indexOffset + 1], lod.Vertices.Length, source.Name);
                 var c = CheckedIndex(lod.Indices[indexOffset + 2], lod.Vertices.Length, source.Name);
 
+                var anchor = DominantFaceAnchor(
+                    vertexWeights[a],
+                    vertexWeights[b],
+                    vertexWeights[c]);
+                var builder = builders[anchor];
+
+                var localA = GetOrAddVertex(builder, a, vertices);
+                var localB = GetOrAddVertex(builder, b, vertices);
+                var localC = GetOrAddVertex(builder, c, vertices);
+
                 var uvA = ConvertUv(a, uvSet, section.MaterialIndex);
                 var uvB = ConvertUv(b, uvSet, section.MaterialIndex);
                 var uvC = ConvertUv(c, uvSet, section.MaterialIndex);
 
-                var indices = reverseWinding ? new[] { a, c, b } : new[] { a, b, c };
-                var uvs = reverseWinding ? new[] { uvA, uvC, uvB } : new[] { uvA, uvB, uvC };
-                var skinning = reverseWinding
-                    ? new[] { vertexSkinning[a], vertexSkinning[c], vertexSkinning[b] }
-                    : new[] { vertexSkinning[a], vertexSkinning[b], vertexSkinning[c] };
-                faces.Add(new FiguraAvatarWriter.MeshFace(indices, uvs, textureIndex, skinning));
+                var indices = reverseWinding
+                    ? new[] { localA, localC, localB }
+                    : new[] { localA, localB, localC };
+                var uvs = reverseWinding
+                    ? new[] { uvA, uvC, uvB }
+                    : new[] { uvA, uvB, uvC };
+
+                builder.Faces.Add(new FiguraAvatarWriter.MeshFace(
+                    indices,
+                    uvs,
+                    textureIndex));
             }
         }
 
-        if (faces.Count == 0)
-            throw new InvalidOperationException($"Skeletal mesh '{source.Name}' has no triangles in its selected LOD.");
+        var result = builders
+            .Where(builder => builder.Faces.Count > 0)
+            .Select(builder => new FiguraAvatarWriter.MeshPart(
+                Name: $"{name}_{builder.ParentType}",
+                ParentType: builder.ParentType,
+                Vertices: builder.Vertices,
+                Faces: builder.Faces))
+            .ToArray();
 
-        return new FiguraAvatarWriter.MeshPart(
-            Name: name,
-            ParentType: "FortniteRig",
-            Vertices: vertices,
-            Faces: faces,
-            SkinningPivots: skinningPivots,
-            SkinningBindRotations: skinningBindRotations);
+        if (result.Length == 0)
+            throw new InvalidOperationException(
+                $"Skeletal mesh '{source.Name}' has no triangles in its selected LOD.");
+
+        return result;
 
         Vector2 ConvertUv(int vertexIndex, int selectedUvSet, int materialIndex)
         {
@@ -134,27 +186,73 @@ public static class FiguraMeshConverter
                 : lod.ExtraUvs[selectedUvSet - 1][vertexIndex];
 
             if (!float.IsFinite(sourceUv.U) || !float.IsFinite(sourceUv.V))
-                throw new InvalidOperationException($"Skeletal mesh '{source.Name}' contains a non-finite UV coordinate.");
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' contains a non-finite UV coordinate.");
 
-            var normalized = new Vector2(sourceUv.U, flipV ? 1f - sourceUv.V : sourceUv.V);
+            var normalized = new Vector2(
+                sourceUv.U,
+                flipV ? 1f - sourceUv.V : sourceUv.V);
             var pixel = remapUv is null
                 ? normalized
                 : remapUv(materialIndex, normalized);
 
             if (!float.IsFinite(pixel.X) || !float.IsFinite(pixel.Y))
-                throw new InvalidOperationException($"The UV remapper returned a non-finite coordinate for '{source.Name}'.");
+                throw new InvalidOperationException(
+                    $"The UV remapper returned a non-finite coordinate for '{source.Name}'.");
 
             return pixel;
         }
     }
 
-    private const int BodyAnchor = 0;
-    private const int HeadAnchor = 1;
-    private const int RightArmAnchor = 2;
-    private const int LeftArmAnchor = 3;
-    private const int RightLegAnchor = 4;
-    private const int LeftLegAnchor = 5;
-    private const int AnchorCount = 6;
+    private static int GetOrAddVertex(
+        AnchorMeshBuilder builder,
+        int sourceIndex,
+        IReadOnlyList<Vector3> sourceVertices)
+    {
+        if (builder.SourceToLocalVertex.TryGetValue(sourceIndex, out var existing))
+            return existing;
+
+        var localIndex = builder.Vertices.Count;
+        builder.Vertices.Add(sourceVertices[sourceIndex]);
+        builder.SourceToLocalVertex.Add(sourceIndex, localIndex);
+        return localIndex;
+    }
+
+    private static int DominantFaceAnchor(
+        IReadOnlyList<AnchorWeight> a,
+        IReadOnlyList<AnchorWeight> b,
+        IReadOnlyList<AnchorWeight> c)
+    {
+        Span<float> totals = stackalloc float[AnchorCount];
+        AddWeights(a, totals);
+        AddWeights(b, totals);
+        AddWeights(c, totals);
+
+        var selected = BodyAnchor;
+        var maximum = totals[selected];
+        for (var anchor = 1; anchor < AnchorCount; anchor++)
+        {
+            if (totals[anchor] > maximum)
+            {
+                maximum = totals[anchor];
+                selected = anchor;
+            }
+        }
+
+        return selected;
+
+        static void AddWeights(IReadOnlyList<AnchorWeight> weights, Span<float> totals)
+        {
+            foreach (var weight in weights)
+            {
+                if (weight.AnchorIndex >= 0 &&
+                    weight.AnchorIndex < AnchorCount &&
+                    float.IsFinite(weight.Weight) &&
+                    weight.Weight > 0f)
+                    totals[weight.AnchorIndex] += weight.Weight;
+            }
+        }
+    }
 
     private static FTransform[] BuildBoneComponentTransforms(IReadOnlyList<MeshBoneDto> bones)
     {
@@ -242,88 +340,6 @@ public static class FiguraMeshConverter
         return -1;
     }
 
-    private static Vector3[] BuildSkinningPivots(
-        IReadOnlyList<MeshBoneDto> bones,
-        IReadOnlyList<int> boneAnchorIndices,
-        IReadOnlyList<FTransform> componentTransforms,
-        float scale,
-        bool rotate180Degrees)
-    {
-        var pivots = new Vector3[AnchorCount];
-        if (bones.Count == 0)
-            return pivots;
-
-        for (var anchor = 0; anchor < AnchorCount; anchor++)
-        {
-            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
-            pivots[anchor] = ConvertPosition(
-                componentTransforms[selected].Translation,
-                scale,
-                rotate180Degrees);
-        }
-
-        return pivots;
-    }
-
-    private static Vector3[] BuildSkinningBindRotations(
-        IReadOnlyList<MeshBoneDto> bones,
-        IReadOnlyList<int> boneAnchorIndices,
-        IReadOnlyList<FTransform> componentTransforms)
-    {
-        var rotations = new Vector3[AnchorCount];
-        if (bones.Count == 0)
-            return rotations;
-
-        for (var anchor = 0; anchor < AnchorCount; anchor++)
-        {
-            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
-            var rotation = componentTransforms[selected].Rotation;
-
-            // Convert the quaternion's axial vector through the same reflected
-            // coordinate basis used for Fortnite positions, including the 180 turn.
-            var x = rotation.X;
-            var y = -rotation.Z;
-            var z = rotation.Y;
-            var w = rotation.W;
-            var length = MathF.Sqrt(x * x + y * y + z * z + w * w);
-            if (!float.IsFinite(length) || length <= 1e-6f)
-            {
-                rotations[anchor] = Vector3.Zero;
-                continue;
-            }
-
-            x /= length;
-            y /= length;
-            z /= length;
-            w /= length;
-
-            // Figura's rotation4 uses Z * Y * X Euler composition.
-            var sinPitch = Math.Clamp(2f * (w * y - z * x), -1f, 1f);
-            var pitch = MathF.Asin(sinPitch);
-            var cosPitch = MathF.Cos(pitch);
-            float roll;
-            float yaw;
-            if (MathF.Abs(cosPitch) > 1e-5f)
-            {
-                roll = MathF.Atan2(2f * (w * x + y * z), 1f - 2f * (x * x + y * y));
-                yaw = MathF.Atan2(2f * (w * z + x * y), 1f - 2f * (y * y + z * z));
-            }
-            else
-            {
-                roll = MathF.Atan2(-2f * (y * z - w * x), 1f - 2f * (x * x + z * z));
-                yaw = 0f;
-            }
-
-            const float radiansToDegrees = 180f / MathF.PI;
-            rotations[anchor] = new Vector3(
-                roll * radiansToDegrees,
-                pitch * radiansToDegrees,
-                yaw * radiansToDegrees);
-        }
-
-        return rotations;
-    }
-
     private static int FindAnchorBone(
         IReadOnlyList<MeshBoneDto> bones,
         IReadOnlyList<int> boneAnchorIndices,
@@ -349,25 +365,114 @@ public static class FiguraMeshConverter
             BodyAnchor => value.Contains("pelvis", StringComparison.Ordinal) || value.Contains("hip", StringComparison.Ordinal) ? 0 :
                 value.Contains("root", StringComparison.Ordinal) ? 1 : value.Contains("spine", StringComparison.Ordinal) ? 2 : 10,
             HeadAnchor => value.Contains("head", StringComparison.Ordinal) ? 0 : value.Contains("neck", StringComparison.Ordinal) ? 1 : 10,
-            RightArmAnchor or LeftArmAnchor => value.Contains("upperarm", StringComparison.Ordinal) || value.Contains("clavicle", StringComparison.Ordinal) || value.Contains("shoulder", StringComparison.Ordinal) ? 0 : 10,
+            RightArmAnchor or LeftArmAnchor => value.Contains("upperarm", StringComparison.Ordinal) ? 0 :
+                value.Contains("clavicle", StringComparison.Ordinal) || value.Contains("shoulder", StringComparison.Ordinal) ? 1 : 10,
             RightLegAnchor or LeftLegAnchor => value.Contains("thigh", StringComparison.Ordinal) || value.Contains("upperleg", StringComparison.Ordinal) ? 0 : 10,
             _ => 10
         };
     }
 
-    private static Vector3 ConvertPosition(FVector position, float scale, bool rotate180Degrees)
+    private static Vector3[] BuildAnchorSourcePivots(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        IReadOnlyList<FTransform> componentTransforms,
+        float scale,
+        bool rotate180Degrees)
     {
-        var converted = new Vector3(position.X, position.Z, position.Y);
-        if (rotate180Degrees)
+        var pivots = new Vector3[AnchorCount];
+        if (bones.Count == 0)
+            return pivots;
+
+        for (var anchor = 0; anchor < AnchorCount; anchor++)
         {
-            converted.X = -converted.X;
-            converted.Z = -converted.Z;
+            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            pivots[anchor] = ConvertPosition(
+                componentTransforms[selected].Translation,
+                scale,
+                rotate180Degrees);
         }
 
-        return converted * scale;
+        return pivots;
     }
 
-    private static IReadOnlyList<FiguraAvatarWriter.SkinningWeight> BuildVertexSkinning(
+    private static Quaternion[] BuildAnchorInverseBindRotations(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        IReadOnlyList<FTransform> componentTransforms)
+    {
+        var rotations = new Quaternion[AnchorCount];
+        Array.Fill(rotations, Quaternion.Identity);
+        if (bones.Count == 0)
+            return rotations;
+
+        for (var anchor = 0; anchor < AnchorCount; anchor++)
+        {
+            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            var source = componentTransforms[selected].Rotation;
+
+            // Convert the quaternion's axial vector through the same reflected
+            // coordinate basis used for Fortnite positions, including the 180 turn.
+            var converted = new Quaternion(
+                source.X,
+                -source.Z,
+                source.Y,
+                source.W);
+            var lengthSquared = converted.LengthSquared();
+            if (!float.IsFinite(lengthSquared) || lengthSquared <= 1e-12f)
+                continue;
+
+            rotations[anchor] = Quaternion.Inverse(Quaternion.Normalize(converted));
+        }
+
+        return rotations;
+    }
+
+    private static Vector3[] BuildAnchorTargetPivots()
+    {
+        return
+        [
+            ParentTypeOrigin("Body"),
+            ParentTypeOrigin("Head"),
+            ParentTypeOrigin("RightArm"),
+            ParentTypeOrigin("LeftArm"),
+            ParentTypeOrigin("RightLeg"),
+            ParentTypeOrigin("LeftLeg")
+        ];
+    }
+
+    private static Vector3 RetargetReferencePose(
+        Vector3 position,
+        IReadOnlyList<AnchorWeight> weights,
+        IReadOnlyList<Vector3> sourcePivots,
+        IReadOnlyList<Quaternion> inverseBindRotations,
+        IReadOnlyList<Vector3> targetPivots)
+    {
+        var result = Vector3.Zero;
+        var total = 0f;
+
+        foreach (var weight in weights)
+        {
+            if (weight.AnchorIndex < 0 ||
+                weight.AnchorIndex >= AnchorCount ||
+                !float.IsFinite(weight.Weight) ||
+                weight.Weight <= 0f)
+                continue;
+
+            var anchor = weight.AnchorIndex;
+            var relative = position - sourcePivots[anchor];
+            var corrected = Vector3.Transform(relative, inverseBindRotations[anchor]);
+            result += (targetPivots[anchor] + corrected) * weight.Weight;
+            total += weight.Weight;
+        }
+
+        if (total <= 1e-6f)
+            return targetPivots[BodyAnchor] +
+                   Vector3.Transform(position - sourcePivots[BodyAnchor], inverseBindRotations[BodyAnchor]);
+
+        return result / total;
+    }
+
+    private static IReadOnlyList<AnchorWeight> BuildVertexWeights(
         IReadOnlyList<MeshBoneInfluenceDto> influences,
         IReadOnlyList<int> boneAnchorIndices)
     {
@@ -384,19 +489,20 @@ public static class FiguraMeshConverter
 
         var total = weights.Sum();
         if (!float.IsFinite(total) || total <= 1e-6f)
-            return [new FiguraAvatarWriter.SkinningWeight(BodyAnchor, 1f)];
+            return [new AnchorWeight(BodyAnchor, 1f)];
 
-        var result = new List<FiguraAvatarWriter.SkinningWeight>(AnchorCount);
-        for (var i = 0; i < weights.Length; i++)
+        var result = new List<AnchorWeight>(AnchorCount);
+        for (var anchor = 0; anchor < weights.Length; anchor++)
         {
-            if (weights[i] <= 1e-6f)
+            if (weights[anchor] <= 1e-6f)
                 continue;
 
-            result.Add(new FiguraAvatarWriter.SkinningWeight(i, weights[i] / total));
+            result.Add(new AnchorWeight(anchor, weights[anchor] / total));
         }
 
         return result;
     }
+
     private static int CheckedIndex(uint value, int vertexCount, string meshName)
     {
         if (value >= vertexCount)
@@ -406,5 +512,36 @@ public static class FiguraMeshConverter
         return checked((int)value);
     }
 
-    private static string MapParentType(EFortCustomPartType partType) => "FortniteRig";
+    private static string ParentTypeForAnchor(int anchor) => anchor switch
+    {
+        BodyAnchor => "Body",
+        HeadAnchor => "Head",
+        RightArmAnchor => "RightArm",
+        LeftArmAnchor => "LeftArm",
+        RightLegAnchor => "RightLeg",
+        LeftLegAnchor => "LeftLeg",
+        _ => throw new ArgumentOutOfRangeException(nameof(anchor))
+    };
+
+    private static Vector3 ParentTypeOrigin(string parentType) => parentType switch
+    {
+        "Head" or "Body" => new Vector3(0f, 24f, 0f),
+        "RightArm" => new Vector3(-5f, 22f, 0f),
+        "LeftArm" => new Vector3(5f, 22f, 0f),
+        "RightLeg" => new Vector3(-1.9f, 12f, 0f),
+        "LeftLeg" => new Vector3(1.9f, 12f, 0f),
+        _ => Vector3.Zero
+    };
+
+    private static Vector3 ConvertPosition(FVector position, float scale, bool rotate180Degrees)
+    {
+        var converted = new Vector3(position.X, position.Z, position.Y);
+        if (rotate180Degrees)
+        {
+            converted.X = -converted.X;
+            converted.Z = -converted.Z;
+        }
+
+        return converted * scale;
+    }
 }
