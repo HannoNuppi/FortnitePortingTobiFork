@@ -79,7 +79,10 @@ public static class FiguraMeshConverter
             rotate180Degrees);
         var targetPivots = BuildAnchorTargetPivots();
 
-        var vertices = new Vector3[lod.Vertices.Length];
+        // Keep the source reference-pose positions intact here. Each triangle is
+        // assigned to one native Figura joint below; its vertices must be converted
+        // into that same joint's local neutral-pose space exactly once.
+        var sourceVertices = new Vector3[lod.Vertices.Length];
         var vertexWeights = new IReadOnlyList<AnchorWeight>[lod.Vertices.Length];
 
         for (var vertexIndex = 0; vertexIndex < lod.Vertices.Length; vertexIndex++)
@@ -96,14 +99,8 @@ public static class FiguraMeshConverter
                 throw new InvalidOperationException(
                     $"Skeletal mesh '{source.Name}' contains a non-finite vertex.");
 
-            var weights = BuildVertexWeights(vertex.Influences, boneAnchorIndices);
-            vertexWeights[vertexIndex] = weights;
-            vertices[vertexIndex] = RetargetReferencePose(
-                sourcePosition,
-                weights,
-                sourcePivots,
-                inverseBindRotations,
-                targetPivots);
+            sourceVertices[vertexIndex] = sourcePosition;
+            vertexWeights[vertexIndex] = BuildVertexWeights(vertex.Influences, boneAnchorIndices);
         }
 
         var builders = new AnchorMeshBuilder[AnchorCount];
@@ -143,9 +140,9 @@ public static class FiguraMeshConverter
                     vertexWeights[c]);
                 var builder = builders[anchor];
 
-                var localA = GetOrAddVertex(builder, a, vertices);
-                var localB = GetOrAddVertex(builder, b, vertices);
-                var localC = GetOrAddVertex(builder, c, vertices);
+                var localA = GetOrAddVertex(builder, a, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetPivots);
+                var localB = GetOrAddVertex(builder, b, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetPivots);
+                var localC = GetOrAddVertex(builder, c, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetPivots);
 
                 var uvA = ConvertUv(a, uvSet, section.MaterialIndex);
                 var uvB = ConvertUv(b, uvSet, section.MaterialIndex);
@@ -208,13 +205,27 @@ public static class FiguraMeshConverter
     private static int GetOrAddVertex(
         AnchorMeshBuilder builder,
         int sourceIndex,
-        IReadOnlyList<Vector3> sourceVertices)
+        IReadOnlyList<Vector3> sourceVertices,
+        int targetAnchor,
+        IReadOnlyList<Vector3> sourcePivots,
+        IReadOnlyList<Quaternion> inverseBindRotations,
+        IReadOnlyList<Vector3> targetPivots)
     {
         if (builder.SourceToLocalVertex.TryGetValue(sourceIndex, out var existing))
             return existing;
 
+        var sourcePosition = sourceVertices[sourceIndex];
+        var relativeToSourcePivot = sourcePosition - sourcePivots[targetAnchor];
+        var targetLocalPosition = targetPivots[targetAnchor] +
+            Vector3.Transform(relativeToSourcePivot, inverseBindRotations[targetAnchor]);
+
+        if (!float.IsFinite(targetLocalPosition.X) ||
+            !float.IsFinite(targetLocalPosition.Y) ||
+            !float.IsFinite(targetLocalPosition.Z))
+            throw new InvalidOperationException("Skinning retarget produced a non-finite vertex position.");
+
         var localIndex = builder.Vertices.Count;
-        builder.Vertices.Add(sourceVertices[sourceIndex]);
+        builder.Vertices.Add(targetLocalPosition);
         builder.SourceToLocalVertex.Add(sourceIndex, localIndex);
         return localIndex;
     }
@@ -439,38 +450,6 @@ public static class FiguraMeshConverter
             ParentTypeOrigin("RightLeg"),
             ParentTypeOrigin("LeftLeg")
         ];
-    }
-
-    private static Vector3 RetargetReferencePose(
-        Vector3 position,
-        IReadOnlyList<AnchorWeight> weights,
-        IReadOnlyList<Vector3> sourcePivots,
-        IReadOnlyList<Quaternion> inverseBindRotations,
-        IReadOnlyList<Vector3> targetPivots)
-    {
-        var result = Vector3.Zero;
-        var total = 0f;
-
-        foreach (var weight in weights)
-        {
-            if (weight.AnchorIndex < 0 ||
-                weight.AnchorIndex >= AnchorCount ||
-                !float.IsFinite(weight.Weight) ||
-                weight.Weight <= 0f)
-                continue;
-
-            var anchor = weight.AnchorIndex;
-            var relative = position - sourcePivots[anchor];
-            var corrected = Vector3.Transform(relative, inverseBindRotations[anchor]);
-            result += (targetPivots[anchor] + corrected) * weight.Weight;
-            total += weight.Weight;
-        }
-
-        if (total <= 1e-6f)
-            return targetPivots[BodyAnchor] +
-                   Vector3.Transform(position - sourcePivots[BodyAnchor], inverseBindRotations[BodyAnchor]);
-
-        return result / total;
     }
 
     private static IReadOnlyList<AnchorWeight> BuildVertexWeights(
