@@ -25,7 +25,7 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 
 ### Geometry and texture quality
 
-- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It maps the Fortnite local axes into Blockbench coordinates, keeps Y vertical, and applies a 180° turn around the vertical axis. It does not decimate or weld the mesh.
+- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It maps the observed Fortnite mesh-local X axis to Blockbench Y, then applies the requested 180° turn around the new vertical axis. The axis correction is based on the uploaded avatar's measured bounds. It does not decimate or weld the mesh.
 - `FiguraTextureCollectionBuilder` retains the full decoded width and height of each diffuse, normal, specular-mask, and emissive texture. Each material's texture set is emitted as a lossless PNG family: the base texture and `_n`, `_s`, `_e` channels where present. Secondary maps keep their own pixel dimensions while sharing the diffuse map's UV reference dimensions.
 - Texture bitmaps are encoded to temporary files as they are collected, then streamed into the ZIP. This reduces peak memory use compared with keeping the entire texture set as decoded bitmaps.
 - ZIP output has a 1 GiB uncompressed-payload limit. It is intended for local use; no cloud-upload cap is applied by this exporter.
