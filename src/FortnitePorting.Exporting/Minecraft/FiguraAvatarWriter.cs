@@ -383,6 +383,10 @@ public static class FiguraAvatarWriter
         builder.AppendLine("    mesh.part = rig[mesh.name]");
         builder.AppendLine("    if not mesh.part then return false end");
         builder.AppendLine("    local allVertices = mesh.part:getAllVertices()");
+        builder.AppendLine("    mesh.bindInverse = {}");
+        builder.AppendLine("    for anchor = 1, 6 do");
+        builder.AppendLine("      mesh.bindInverse[anchor] = matrices.rotation4(mesh.bindRotations[anchor]):inverted()");
+        builder.AppendLine("    end");
         builder.AppendLine("    for _, channel in ipairs(mesh.channels) do");
         builder.AppendLine("      channel.vertices = allVertices[channel.texture]");
         builder.AppendLine("      if not channel.vertices then return false end");
@@ -405,6 +409,10 @@ public static class FiguraAvatarWriter
         builder.AppendLine("    state[index] = {rotation = matrices.rotation4(part:getOriginRot()), position = part:getOriginPos()}");
         builder.AppendLine("  end");
         builder.AppendLine("  for _, mesh in ipairs(meshSpecs) do");
+        builder.AppendLine("    mesh.deltaRotations = {}");
+        builder.AppendLine("    for anchor = 1, 6 do");
+        builder.AppendLine("      mesh.deltaRotations[anchor] = state[anchor].rotation:copy():rightMultiply(mesh.bindInverse[anchor])");
+        builder.AppendLine("    end");
         builder.AppendLine("    for _, channel in ipairs(mesh.channels) do");
         builder.AppendLine("      local vertices = channel.vertices");
         builder.AppendLine("      for index, vertex in ipairs(vertices) do");
@@ -417,8 +425,7 @@ public static class FiguraAvatarWriter
         builder.AppendLine("            local anchor, weight = influence[1], influence[2]");
         builder.AppendLine("            local pivot = mesh.pivots[anchor]");
         builder.AppendLine("            local transform = state[anchor]");
-        builder.AppendLine("            local bindRotation = matrices.rotation4(mesh.bindRotations[anchor])");
-            builder.AppendLine("            local deltaRotation = transform.rotation:copy():rightMultiply(bindRotation:inverted())");
+        builder.AppendLine("            local deltaRotation = mesh.deltaRotations[anchor]");
             builder.AppendLine("            local relative = deltaRotation:apply(base[1] - pivot[1], base[2] - pivot[2], base[3] - pivot[3])");
         builder.AppendLine("            px = px + (pivot[1] + transform.position.x + relative.x) * weight");
         builder.AppendLine("            py = py + (pivot[2] + transform.position.y + relative.y) * weight");
