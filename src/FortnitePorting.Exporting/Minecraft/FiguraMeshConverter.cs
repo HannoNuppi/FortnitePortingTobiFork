@@ -297,14 +297,11 @@ public static class FiguraMeshConverter
     private static int ClassifyBoneName(string name)
     {
         var value = name.ToLowerInvariant();
+        var tokens = value.Split(['_', '-', '.', ' '], StringSplitOptions.RemoveEmptyEntries);
         var left = value.Contains("left", StringComparison.Ordinal) ||
-                   value.Contains("_l", StringComparison.Ordinal) ||
-                   value.StartsWith("l_", StringComparison.Ordinal) ||
-                   value.EndsWith("_l", StringComparison.Ordinal);
+                   tokens.Any(token => token is "l" or "lf");
         var right = value.Contains("right", StringComparison.Ordinal) ||
-                    value.Contains("_r", StringComparison.Ordinal) ||
-                    value.StartsWith("r_", StringComparison.Ordinal) ||
-                    value.EndsWith("_r", StringComparison.Ordinal);
+                    tokens.Any(token => token is "r" or "rt");
 
         if (value.Contains("head", StringComparison.Ordinal) ||
             value.Contains("neck", StringComparison.Ordinal) ||
