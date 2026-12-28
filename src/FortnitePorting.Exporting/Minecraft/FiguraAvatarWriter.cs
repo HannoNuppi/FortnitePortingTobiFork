@@ -22,6 +22,11 @@ public static class FiguraAvatarWriter
         WriteIndented = false
     };
 
+    // Loading a custom model does not automatically hide the vanilla player.
+    // Figura executes every Lua file found in the avatar archive.
+    private static readonly byte[] AvatarScript =
+        "vanilla_model.PLAYER:setVisible(false)\n"u8.ToArray();
+
     private static readonly HashSet<string> SupportedParentTypes = new(StringComparer.Ordinal)
     {
         "Head",
@@ -197,7 +202,7 @@ public static class FiguraAvatarWriter
         if (icon.Length > 0)
             ValidatePng(icon, null, null);
 
-        long uncompressedBytes = blockbenchModel.Length + icon.LongLength;
+        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + AvatarScript.LongLength;
         foreach (var texture in textures)
         {
             ValidateTexture(texture);
@@ -226,6 +231,7 @@ public static class FiguraAvatarWriter
 
                 WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);
                 WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel, CompressionLevel.Optimal);
+                WriteEntry(archive, "script.lua", AvatarScript, CompressionLevel.Optimal);
 
                 foreach (var texture in textures)
                     WriteFileEntry(archive, texture.EntryPath, texture.FilePath);
