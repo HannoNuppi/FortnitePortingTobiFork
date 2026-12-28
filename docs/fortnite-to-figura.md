@@ -25,7 +25,7 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 
 ### Geometry and texture quality
 
-- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It maps the observed Fortnite mesh-local X axis to Blockbench Y, then applies the requested 180° turn around the new vertical axis. The axis correction is based on the uploaded avatar's measured bounds. It does not decimate or weld the mesh.
+- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It maps the observed Fortnite mesh-local X axis to Blockbench Y, then applies the requested 180° turn around the new vertical axis. The uploaded avatar measured about 32 model units horizontally but only 18 vertically before correction, which revealed this axis mismatch. The corrected basis is right-handed, so the original triangle winding is preserved. It does not decimate or weld the mesh.
 - `FiguraTextureCollectionBuilder` retains the full decoded width and height of each diffuse, normal, specular-mask, and emissive texture. Each material's texture set is emitted as a lossless PNG family: the base texture and `_n`, `_s`, `_e` channels where present. Secondary maps keep their own pixel dimensions while sharing the diffuse map's UV reference dimensions.
 - Texture bitmaps are encoded to temporary files as they are collected, then streamed into the ZIP. This reduces peak memory use compared with keeping the entire texture set as decoded bitmaps.
 - ZIP output has a 1 GiB uncompressed-payload limit. It is intended for local use; no cloud-upload cap is applied by this exporter.
@@ -73,7 +73,7 @@ CPM is useful as a secondary, more cube-oriented export. It is not the recommend
 
 ## Validation status
 
-GitHub Actions Run #32 successfully compiled the earlier orientation, UV, and material-channel changes. The generated avatar has also been confirmed to load in Figura. The current revision applies the requested 180° turn, retains the corrected UV convention, exports normal/specular/emissive channels where available, and retargets the Fortnite reference pose into six native Figura player-joint groups. This native joint-retargeting revision still requires a successful build and in-game verification; Fortnite animation clips and secondary joints are not imported. A successful C# build does not prove that every outfit is correctly aligned or textured.
+GitHub Actions Run #32 successfully compiled the earlier orientation, UV, and material-channel changes. The generated avatar has also been confirmed to load in Figura. The current revision maps the measured Fortnite vertical axis to Blockbench Y, applies the requested 180° turn, preserves correct triangle winding, retains the corrected UV convention, exports normal/specular/emissive channels where available, and retargets the Fortnite reference pose into six native Figura player-joint groups. This native joint-retargeting revision still requires a successful build and in-game verification; Fortnite animation clips and secondary joints are not imported. A successful C# build does not prove that every outfit is correctly aligned or textured.
 
 ## Validation checklist
 
