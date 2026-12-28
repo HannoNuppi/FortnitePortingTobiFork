@@ -341,10 +341,15 @@ public static class FiguraAvatarWriter
                     }
 
                     builder.Append("        {");
+                    var firstWeight = true;
                     for (var anchor = 0; anchor < flattened.Length; anchor++)
                     {
-                        if (anchor > 0) builder.Append(", ");
-                        builder.Append(LuaNumber(flattened[anchor] / sum));
+                        if (flattened[anchor] <= 1e-6f)
+                            continue;
+                        if (!firstWeight) builder.Append(", ");
+                        firstWeight = false;
+                        builder.Append("{").Append(anchor + 1).Append(", ")
+                            .Append(LuaNumber(flattened[anchor] / sum)).Append("}");
                     }
                     builder.AppendLine("},");
                 }
@@ -396,20 +401,18 @@ public static class FiguraAvatarWriter
         builder.AppendLine("        if base and weights then");
         builder.AppendLine("          local px, py, pz = 0, 0, 0");
         builder.AppendLine("          local nx, ny, nz = 0, 0, 0");
-        builder.AppendLine("          for anchor = 1, 6 do");
-        builder.AppendLine("            local weight = weights[anchor]");
-        builder.AppendLine("            if weight and weight > 0 then");
-        builder.AppendLine("              local pivot = mesh.pivots[anchor]");
-        builder.AppendLine("              local transform = state[anchor]");
-        builder.AppendLine("              local relative = transform.rotation:apply(base[1] - pivot[1], base[2] - pivot[2], base[3] - pivot[3])");
-        builder.AppendLine("              px = px + (pivot[1] + transform.position.x + relative.x) * weight");
-        builder.AppendLine("              py = py + (pivot[2] + transform.position.y + relative.y) * weight");
-        builder.AppendLine("              pz = pz + (pivot[3] + transform.position.z + relative.z) * weight");
-        builder.AppendLine("              local normal = transform.rotation:applyDir(base[4], base[5], base[6])");
-        builder.AppendLine("              nx = nx + normal.x * weight");
-        builder.AppendLine("              ny = ny + normal.y * weight");
-        builder.AppendLine("              nz = nz + normal.z * weight");
-        builder.AppendLine("            end");
+        builder.AppendLine("          for _, influence in ipairs(weights) do");
+        builder.AppendLine("            local anchor, weight = influence[1], influence[2]");
+        builder.AppendLine("            local pivot = mesh.pivots[anchor]");
+        builder.AppendLine("            local transform = state[anchor]");
+        builder.AppendLine("            local relative = transform.rotation:apply(base[1] - pivot[1], base[2] - pivot[2], base[3] - pivot[3])");
+        builder.AppendLine("            px = px + (pivot[1] + transform.position.x + relative.x) * weight");
+        builder.AppendLine("            py = py + (pivot[2] + transform.position.y + relative.y) * weight");
+        builder.AppendLine("            pz = pz + (pivot[3] + transform.position.z + relative.z) * weight");
+        builder.AppendLine("            local normal = transform.rotation:applyDir(base[4], base[5], base[6])");
+        builder.AppendLine("            nx = nx + normal.x * weight");
+        builder.AppendLine("            ny = ny + normal.y * weight");
+        builder.AppendLine("            nz = nz + normal.z * weight");
         builder.AppendLine("          end");
         builder.AppendLine("          local normalLength = math.sqrt(nx * nx + ny * ny + nz * nz)");
         builder.AppendLine("          if normalLength > 0 then nx, ny, nz = nx / normalLength, ny / normalLength, nz / normalLength end");
