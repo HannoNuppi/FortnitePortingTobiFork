@@ -34,6 +34,157 @@ public static class FiguraMeshConverter
     private readonly record struct AnchorWeight(int AnchorIndex, float Weight);
 
     /// <summary>
+    /// Creates a compact report describing how this mesh's source skeleton maps to Figura.
+    /// The report is included in the exported ZIP only to make rig-offset issues diagnosable.
+    /// </summary>
+    public static object CreateRigDiagnosticReport(
+        SkeletalMeshDto source,
+        float unrealCentimetersToBlockbenchPixels = 32f / 180f,
+        bool rotate180Degrees = true)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+
+        var bones = source.Bones;
+        var boneAnchorIndices = BuildBoneAnchorMap(bones);
+        var componentTransforms = BuildBoneComponentTransforms(bones);
+        var selectedBones = Enumerable.Range(0, AnchorCount)
+            .Select(anchor => FindAnchorBone(bones, boneAnchorIndices, anchor))
+            .ToArray();
+        var lod = source.LODs.FirstOrDefault(candidate => !candidate.IsNanite)
+            ?? source.LODs.FirstOrDefault();
+
+        var dominantVertexCounts = new int[AnchorCount];
+        var accumulatedWeights = new double[AnchorCount];
+        var vertexWeights = new IReadOnlyList<AnchorWeight>[lod?.Vertices.Length ?? 0];
+
+        for (var vertexIndex = 0; vertexIndex < vertexWeights.Length; vertexIndex++)
+        {
+            var weights = BuildVertexWeights(lod!.Vertices[vertexIndex].Influences, boneAnchorIndices);
+            vertexWeights[vertexIndex] = weights;
+            foreach (var weight in weights)
+                accumulatedWeights[weight.AnchorIndex] += weight.Weight;
+
+            var dominant = weights
+                .OrderByDescending(weight => weight.Weight)
+                .ThenBy(weight => weight.AnchorIndex)
+                .FirstOrDefault();
+            dominantVertexCounts[dominant.AnchorIndex]++;
+        }
+
+        var dominantTriangleCounts = new int[AnchorCount];
+        if (lod is not null)
+        {
+            foreach (var section in lod.Sections)
+            {
+                if (section.FirstIndex < 0 ||
+                    section.NumFaces < 0 ||
+                    section.FirstIndex > lod.Indices.Length ||
+                    section.NumFaces > (lod.Indices.Length - section.FirstIndex) / 3)
+                    continue;
+
+                for (var face = 0; face < section.NumFaces; face++)
+                {
+                    var offset = section.FirstIndex + face * 3;
+                    var a = CheckedIndex(lod.Indices[offset], lod.Vertices.Length, source.Name);
+                    var b = CheckedIndex(lod.Indices[offset + 1], lod.Vertices.Length, source.Name);
+                    var d = CheckedIndex(lod.Indices[offset + 2], lod.Vertices.Length, source.Name);
+                    dominantTriangleCounts[DominantFaceAnchor(
+                        vertexWeights[a],
+                        vertexWeights[b],
+                        vertexWeights[d])]++;
+                }
+            }
+        }
+
+        var selectedIndices = selectedBones.ToHashSet();
+        var boneDiagnostics = Enumerable.Range(0, bones.Length).Select(index =>
+        {
+            var bone = bones[index];
+            var local = bone.Transform;
+            var component = componentTransforms[index];
+            var anchor = boneAnchorIndices[index];
+            var mappedRotation = ConvertRotation(component.Rotation, rotate180Degrees);
+
+            return new
+            {
+                index,
+                name = bone.Name,
+                parentIndex = bone.ParentIndex,
+                mappedAnchor = ParentTypeForAnchor(anchor),
+                selectedAsAnchor = selectedIndices.Contains(index),
+                localTranslation = new[] { local.Translation.X, local.Translation.Y, local.Translation.Z },
+                localRotation = new[] { local.Rotation.X, local.Rotation.Y, local.Rotation.Z, local.Rotation.W },
+                localScale = new[] { local.Scale3D.X, local.Scale3D.Y, local.Scale3D.Z },
+                componentTranslation = new[] { component.Translation.X, component.Translation.Y, component.Translation.Z },
+                convertedComponentPivot = ToArray(ConvertPosition(
+                    component.Translation,
+                    unrealCentimetersToBlockbenchPixels,
+                    rotate180Degrees)),
+                componentRotation = new[] { component.Rotation.X, component.Rotation.Y, component.Rotation.Z, component.Rotation.W },
+                convertedComponentRotation = new[] { mappedRotation.X, mappedRotation.Y, mappedRotation.Z, mappedRotation.W },
+                componentScale = new[] { component.Scale3D.X, component.Scale3D.Y, component.Scale3D.Z }
+            };
+        }).ToArray();
+
+        var anchorDiagnostics = Enumerable.Range(0, AnchorCount).Select(anchor =>
+        {
+            var selected = selectedBones[anchor];
+            var component = componentTransforms[selected];
+            var sourcePivot = ConvertPosition(
+                component.Translation,
+                unrealCentimetersToBlockbenchPixels,
+                rotate180Degrees);
+            var targetPivot = ParentTypeOrigin(ParentTypeForAnchor(anchor));
+
+            return new
+            {
+                parentType = ParentTypeForAnchor(anchor),
+                selectedBoneIndex = selected,
+                selectedBoneName = bones.Length > 0 ? bones[selected].Name : null,
+                selectedBoneParentIndex = bones.Length > 0 ? bones[selected].ParentIndex : -1,
+                sourcePivot = ToArray(sourcePivot),
+                targetPivot = ToArray(targetPivot),
+                convertedComponentRotation = ToArray(ConvertRotation(component.Rotation, rotate180Degrees)),
+                dominantVertexCount = dominantVertexCounts[anchor],
+                accumulatedVertexWeight = accumulatedWeights[anchor],
+                dominantTriangleCount = dominantTriangleCounts[anchor]
+            };
+        }).ToArray();
+
+        return new
+        {
+            schemaVersion = 1,
+            meshName = source.Name,
+            boneCount = bones.Length,
+            vertexCount = lod?.Vertices.Length ?? 0,
+            sectionCount = lod?.Sections.Length ?? 0,
+            scale = unrealCentimetersToBlockbenchPixels,
+            rotate180Degrees,
+            anchors = anchorDiagnostics,
+            bones = boneDiagnostics
+        };
+    }
+
+    private static float[] ToArray(Vector3 value) => [value.X, value.Y, value.Z];
+
+    private static float[] ToArray(Quaternion value) => [value.X, value.Y, value.Z, value.W];
+
+    private static Quaternion ConvertRotation(FQuat rotation, bool rotate180Degrees)
+    {
+        var converted = new Quaternion(
+            rotate180Degrees ? -rotation.Z : rotation.Z,
+            rotation.X,
+            rotate180Degrees ? -rotation.Y : rotation.Y,
+            rotation.W);
+
+        var lengthSquared = converted.LengthSquared();
+        if (!float.IsFinite(lengthSquared) || lengthSquared <= 1e-12f)
+            return Quaternion.Identity;
+
+        return Quaternion.Normalize(converted);
+    }
+
+    /// <summary>
     /// Converts the DTO into up to six meshes, one for each Minecraft player joint.
     /// The reference pose is baked into the Minecraft neutral pose. Figura then
     /// applies its native Head/Body/Arm/Leg transforms during normal rendering.
@@ -419,21 +570,8 @@ public static class FiguraMeshConverter
         for (var anchor = 0; anchor < AnchorCount; anchor++)
         {
             var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
-            var source = componentTransforms[selected].Rotation;
-
-            // Rotate the quaternion through the same basis as ConvertPosition.
-            // The base axis permutation is (Z, X, Y); the optional 180-degree
-            // yaw negates the converted X and Z components.
-            var converted = new Quaternion(
-                rotate180Degrees ? -source.Z : source.Z,
-                source.X,
-                rotate180Degrees ? -source.Y : source.Y,
-                source.W);
-            var lengthSquared = converted.LengthSquared();
-            if (!float.IsFinite(lengthSquared) || lengthSquared <= 1e-12f)
-                continue;
-
-            rotations[anchor] = Quaternion.Inverse(Quaternion.Normalize(converted));
+            var converted = ConvertRotation(componentTransforms[selected].Rotation, rotate180Degrees);
+            rotations[anchor] = Quaternion.Inverse(converted);
         }
 
         return rotations;
