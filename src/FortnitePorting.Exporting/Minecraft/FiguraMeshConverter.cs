@@ -26,7 +26,7 @@ public static class FiguraMeshConverter
         EFortCustomPartType partType,
         Func<int, int>? textureIndexResolver = null,
         Func<int, Vector2, Vector2>? remapUv = null,
-        float unrealCentimetersToBlockbenchPixels = 0.16f,
+        float unrealCentimetersToBlockbenchPixels = 32f / 180f,
         bool flipV = true,
         bool reverseWinding = true)
     {
@@ -49,6 +49,7 @@ public static class FiguraMeshConverter
         {
             // Unreal: X forward, Y right, Z up.
             // Blockbench/MC player convention: X right, Y up, Z forward.
+            // 180 Unreal centimeters map to the standard 32-unit player model height.
             var position = new Vector3(
                 -(float)vertex.Position.Y,
                 (float)vertex.Position.Z,
