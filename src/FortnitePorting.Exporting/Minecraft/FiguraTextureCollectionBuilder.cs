@@ -49,7 +49,12 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
     /// Takes ownership of bitmap and disposes it on every code path.
     /// The stored PNG keeps the bitmap's full dimensions and pixel data losslessly.
     /// </summary>
-    public void AddTexture(string key, SKBitmap bitmap)
+    public void AddTexture(
+        string key,
+        SKBitmap bitmap,
+        string? textureName = null,
+        int? uvWidth = null,
+        int? uvHeight = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
@@ -63,6 +68,11 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
             if (_textures.ContainsKey(key))
                 return;
 
+            var resolvedUvWidth = uvWidth ?? bitmap.Width;
+            var resolvedUvHeight = uvHeight ?? bitmap.Height;
+            if (resolvedUvWidth <= 0 || resolvedUvHeight <= 0)
+                throw new InvalidDataException($"Texture '{key}' has invalid UV reference dimensions.");
+
             Directory.CreateDirectory(_workingDirectory);
 
             using var image = SKImage.FromBitmap(bitmap);
@@ -74,7 +84,13 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
             var filePath = Path.Combine(_workingDirectory, $"fortnite_material_{index:D4}.png");
             File.WriteAllBytes(filePath, data.ToArray());
 
-            _textures.Add(key, new StoredTexture(filePath, bitmap.Width, bitmap.Height));
+            _textures.Add(key, new StoredTexture(
+                filePath,
+                textureName ?? $"Fortnite Material {index:D4}",
+                bitmap.Width,
+                bitmap.Height,
+                resolvedUvWidth,
+                resolvedUvHeight));
             _result = null;
         }
         finally
@@ -83,7 +99,12 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
         }
     }
 
-    public void AddSolidColor(string key, FLinearColor? color)
+    public void AddSolidColor(
+        string key,
+        FLinearColor? color,
+        string? textureName = null,
+        int? uvWidth = null,
+        int? uvHeight = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -91,7 +112,7 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
         var skColor = new SKColor(c.R, c.G, c.B, c.A);
         var bitmap = new SKBitmap(16, 16, SKColorType.Rgba8888, SKAlphaType.Unpremul);
         bitmap.Erase(skColor);
-        AddTexture(key, bitmap);
+        AddTexture(key, bitmap, textureName, uvWidth, uvHeight);
     }
 
     public TextureCollectionResult Build()
@@ -112,11 +133,13 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
         {
             var fileName = $"fortnite_material_{index:D4}.png";
             var texture = new FiguraAvatarWriter.TextureAsset(
-                Name: $"Fortnite Material {index:D4}",
+                Name: pair.Value.Name,
                 EntryPath: $"textures/{fileName}",
                 RelativePath: $"../textures/{fileName}",
                 Width: pair.Value.Width,
                 Height: pair.Value.Height,
+                UvWidth: pair.Value.UvWidth,
+                UvHeight: pair.Value.UvHeight,
                 FilePath: pair.Value.FilePath);
 
             assets.Add(texture);
@@ -152,5 +175,11 @@ public sealed class FiguraTextureCollectionBuilder : IDisposable
         }
     }
 
-    private sealed record StoredTexture(string FilePath, int Width, int Height);
+    private sealed record StoredTexture(
+        string FilePath,
+        string Name,
+        int Width,
+        int Height,
+        int UvWidth,
+        int UvHeight);
 }
