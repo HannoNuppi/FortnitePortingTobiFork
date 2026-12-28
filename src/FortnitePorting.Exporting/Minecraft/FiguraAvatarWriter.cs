@@ -321,7 +321,9 @@ public static class FiguraAvatarWriter
                 if (!firstChannel) builder.AppendLine(",");
                 firstChannel = false;
 
-                var textureName = textures[pair.Key].Name;
+                // Figura prefixes texture-set names with their containing avatar folder.
+                // This model lives under models/, so getAllVertices() uses "models.<name>".
+                var textureName = "models." + textures[pair.Key].Name;
                 builder.Append("      { texture = ").Append(QuoteLua(textureName)).AppendLine(", weights = {");
                 foreach (var vertexWeights in pair.Value)
                 {
