@@ -55,6 +55,10 @@ public static class FiguraMeshConverter
             boneComponentTransforms,
             unrealCentimetersToBlockbenchPixels,
             rotate180Degrees);
+        var skinningBindRotations = BuildSkinningBindRotations(
+            source.Bones,
+            boneAnchorIndices,
+            boneComponentTransforms);
 
         var vertexSkinning = new IReadOnlyList<FiguraAvatarWriter.SkinningWeight>[lod.Vertices.Length];
         var vertices = new List<Vector3>(lod.Vertices.Length);
@@ -120,7 +124,8 @@ public static class FiguraMeshConverter
             ParentType: "FortniteRig",
             Vertices: vertices,
             Faces: faces,
-            SkinningPivots: skinningPivots);
+            SkinningPivots: skinningPivots,
+            SkinningBindRotations: skinningBindRotations);
 
         Vector2 ConvertUv(int vertexIndex, int selectedUvSet, int materialIndex)
         {
@@ -250,16 +255,7 @@ public static class FiguraMeshConverter
 
         for (var anchor = 0; anchor < AnchorCount; anchor++)
         {
-            var candidates = Enumerable.Range(0, bones.Count)
-                .Where(index => boneAnchorIndices[index] == anchor)
-                .ToArray();
-            if (candidates.Length == 0)
-                candidates = [0];
-
-            var selected = candidates
-                .OrderBy(index => AnchorBonePriority(bones[index].Name, anchor))
-                .ThenBy(index => index)
-                .First();
+            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
             pivots[anchor] = ConvertPosition(
                 componentTransforms[selected].Translation,
                 scale,
@@ -267,6 +263,82 @@ public static class FiguraMeshConverter
         }
 
         return pivots;
+    }
+
+    private static Vector3[] BuildSkinningBindRotations(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        IReadOnlyList<FTransform> componentTransforms)
+    {
+        var rotations = new Vector3[AnchorCount];
+        if (bones.Count == 0)
+            return rotations;
+
+        for (var anchor = 0; anchor < AnchorCount; anchor++)
+        {
+            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            var rotation = componentTransforms[selected].Rotation;
+
+            // Convert the quaternion's axial vector through the same reflected
+            // coordinate basis used for Fortnite positions, including the 180 turn.
+            var x = rotation.X;
+            var y = -rotation.Z;
+            var z = rotation.Y;
+            var w = rotation.W;
+            var length = MathF.Sqrt(x * x + y * y + z * z + w * w);
+            if (!float.IsFinite(length) || length <= 1e-6f)
+            {
+                rotations[anchor] = Vector3.Zero;
+                continue;
+            }
+
+            x /= length;
+            y /= length;
+            z /= length;
+            w /= length;
+
+            // Figura's rotation4 uses Z * Y * X Euler composition.
+            var sinPitch = Math.Clamp(2f * (w * y - z * x), -1f, 1f);
+            var pitch = MathF.Asin(sinPitch);
+            var cosPitch = MathF.Cos(pitch);
+            float roll;
+            float yaw;
+            if (MathF.Abs(cosPitch) > 1e-5f)
+            {
+                roll = MathF.Atan2(2f * (w * x + y * z), 1f - 2f * (x * x + y * y));
+                yaw = MathF.Atan2(2f * (w * z + x * y), 1f - 2f * (y * y + z * z));
+            }
+            else
+            {
+                roll = MathF.Atan2(-2f * (y * z - w * x), 1f - 2f * (x * x + z * z));
+                yaw = 0f;
+            }
+
+            const float radiansToDegrees = 180f / MathF.PI;
+            rotations[anchor] = new Vector3(
+                roll * radiansToDegrees,
+                pitch * radiansToDegrees,
+                yaw * radiansToDegrees);
+        }
+
+        return rotations;
+    }
+
+    private static int FindAnchorBone(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        int anchor)
+    {
+        var candidates = Enumerable.Range(0, bones.Count)
+            .Where(index => boneAnchorIndices[index] == anchor)
+            .ToArray();
+        if (candidates.Length == 0)
+            return 0;
+
+        return candidates
+            .OrderBy(index => AnchorBonePriority(bones[index].Name, anchor))
+            .ThenBy(index => index)
+            .First();
     }
 
     private static int AnchorBonePriority(string name, int anchor)
