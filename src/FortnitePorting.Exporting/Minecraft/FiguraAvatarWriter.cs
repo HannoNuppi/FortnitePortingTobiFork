@@ -260,6 +260,177 @@ public static class FiguraAvatarWriter
         }
     }
 
+    private static byte[] BuildAvatarScript(
+        IReadOnlyCollection<MeshPart> parts,
+        IReadOnlyList<TextureAsset> textures)
+    {
+        var builder = new StringBuilder();
+        builder.AppendLine("vanilla_model.PLAYER:setVisible(false)");
+        builder.AppendLine("local anchorParts = {");
+        builder.AppendLine("  vanilla_model.BODY,");
+        builder.AppendLine("  vanilla_model.HEAD,");
+        builder.AppendLine("  vanilla_model.RIGHT_ARM,");
+        builder.AppendLine("  vanilla_model.LEFT_ARM,");
+        builder.AppendLine("  vanilla_model.RIGHT_LEG,");
+        builder.AppendLine("  vanilla_model.LEFT_LEG");
+        builder.AppendLine("}");
+        builder.AppendLine("local meshSpecs = {");
+
+        var firstPart = true;
+        foreach (var part in parts)
+        {
+            if (!firstPart) builder.AppendLine(",");
+            firstPart = false;
+
+            var pivots = part.SkinningPivots ?? Array.Empty<Vector3>();
+            builder.Append("  { name = ").Append(QuoteLua(part.Name)).AppendLine(",");
+            builder.AppendLine("    pivots = {");
+            for (var anchor = 0; anchor < 6; anchor++)
+            {
+                var pivot = anchor < pivots.Count ? pivots[anchor] : Vector3.Zero;
+                builder.Append("      {").Append(LuaNumber(pivot.X)).Append(", ")
+                    .Append(LuaNumber(pivot.Y)).Append(", ").Append(LuaNumber(pivot.Z)).AppendLine("},");
+            }
+            builder.AppendLine("    },");
+            builder.AppendLine("    channels = {");
+
+            var byTexture = new Dictionary<int, List<IReadOnlyList<SkinningWeight>>>();
+            foreach (var face in part.Faces)
+            {
+                if (face.TextureIndex < 0 || face.TextureIndex >= textures.Count)
+                    continue;
+
+                if (!byTexture.TryGetValue(face.TextureIndex, out var vertexWeights))
+                {
+                    vertexWeights = [];
+                    byTexture.Add(face.TextureIndex, vertexWeights);
+                }
+
+                for (var corner = 0; corner < face.VertexIndices.Count; corner++)
+                {
+                    var weights = face.SkinningWeights is not null && corner < face.SkinningWeights.Length
+                        ? face.SkinningWeights[corner]
+                        : null;
+                    vertexWeights.Add(weights ?? [new SkinningWeight(0, 1f)]);
+                }
+            }
+
+            var firstChannel = true;
+            foreach (var pair in byTexture.OrderBy(pair => pair.Key))
+            {
+                if (!firstChannel) builder.AppendLine(",");
+                firstChannel = false;
+
+                var textureName = textures[pair.Key].Name;
+                builder.Append("      { texture = ").Append(QuoteLua(textureName)).AppendLine(", weights = {");
+                foreach (var vertexWeights in pair.Value)
+                {
+                    var flattened = new float[6];
+                    foreach (var weight in vertexWeights)
+                    {
+                        if (weight.AnchorIndex >= 0 && weight.AnchorIndex < flattened.Length &&
+                            float.IsFinite(weight.Weight) && weight.Weight > 0f)
+                            flattened[weight.AnchorIndex] += weight.Weight;
+                    }
+
+                    var sum = flattened.Sum();
+                    if (sum <= 1e-6f)
+                    {
+                        flattened[0] = 1f;
+                        sum = 1f;
+                    }
+
+                    builder.Append("        {");
+                    for (var anchor = 0; anchor < flattened.Length; anchor++)
+                    {
+                        if (anchor > 0) builder.Append(", ");
+                        builder.Append(LuaNumber(flattened[anchor] / sum));
+                    }
+                    builder.AppendLine("},");
+                }
+                builder.Append("      }}");
+            }
+
+            builder.AppendLine();
+            builder.Append("    }}");
+        }
+
+        builder.AppendLine();
+        builder.AppendLine("}");
+        builder.AppendLine("local initialized = false");
+        builder.AppendLine("local function initializeSkinning()");
+        builder.Append("  local root = models[").Append(QuoteLua(ModelRootName)).AppendLine("]");
+        builder.Append("  local rig = root and root[").Append(QuoteLua(RigGroupName)).AppendLine("]");
+        builder.AppendLine("  if not rig then return false end");
+        builder.AppendLine("  for _, mesh in ipairs(meshSpecs) do");
+        builder.AppendLine("    mesh.part = rig[mesh.name]");
+        builder.AppendLine("    if not mesh.part then return false end");
+        builder.AppendLine("    local allVertices = mesh.part:getAllVertices()");
+        builder.AppendLine("    for _, channel in ipairs(mesh.channels) do");
+        builder.AppendLine("      channel.vertices = allVertices[channel.texture]");
+        builder.AppendLine("      if not channel.vertices then return false end");
+        builder.AppendLine("      channel.base = {}");
+        builder.AppendLine("      for index, vertex in ipairs(channel.vertices) do");
+        builder.AppendLine("        local pos = vertex:getPos()");
+        builder.AppendLine("        local normal = vertex:getNormal()");
+        builder.AppendLine("        channel.base[index] = {pos.x, pos.y, pos.z, normal.x, normal.y, normal.z}");
+        builder.AppendLine("      end");
+        builder.AppendLine("    end");
+        builder.AppendLine("  end");
+        builder.AppendLine("  initialized = true");
+        builder.AppendLine("  return true");
+        builder.AppendLine("end");
+
+        builder.AppendLine("local function updateSkinning()");
+        builder.AppendLine("  if not initialized and not initializeSkinning() then return end");
+        builder.AppendLine("  local state = {}");
+        builder.AppendLine("  for index, part in ipairs(anchorParts) do");
+        builder.AppendLine("    state[index] = {rotation = matrices.rotation4(part:getOriginRot()), position = part:getOriginPos()}");
+        builder.AppendLine("  end");
+        builder.AppendLine("  for _, mesh in ipairs(meshSpecs) do");
+        builder.AppendLine("    for _, channel in ipairs(mesh.channels) do");
+        builder.AppendLine("      local vertices = channel.vertices");
+        builder.AppendLine("      for index, vertex in ipairs(vertices) do");
+        builder.AppendLine("        local base = channel.base[index]");
+        builder.AppendLine("        local weights = channel.weights[index]");
+        builder.AppendLine("        if base and weights then");
+        builder.AppendLine("          local px, py, pz = 0, 0, 0");
+        builder.AppendLine("          local nx, ny, nz = 0, 0, 0");
+        builder.AppendLine("          for anchor = 1, 6 do");
+        builder.AppendLine("            local weight = weights[anchor]");
+        builder.AppendLine("            if weight and weight > 0 then");
+        builder.AppendLine("              local pivot = mesh.pivots[anchor]");
+        builder.AppendLine("              local transform = state[anchor]");
+        builder.AppendLine("              local relative = transform.rotation:apply(base[1] - pivot[1], base[2] - pivot[2], base[3] - pivot[3])");
+        builder.AppendLine("              px = px + (pivot[1] + transform.position.x + relative.x) * weight");
+        builder.AppendLine("              py = py + (pivot[2] + transform.position.y + relative.y) * weight");
+        builder.AppendLine("              pz = pz + (pivot[3] + transform.position.z + relative.z) * weight");
+        builder.AppendLine("              local normal = transform.rotation:applyDir(base[4], base[5], base[6])");
+        builder.AppendLine("              nx = nx + normal.x * weight");
+        builder.AppendLine("              ny = ny + normal.y * weight");
+        builder.AppendLine("              nz = nz + normal.z * weight");
+        builder.AppendLine("            end");
+        builder.AppendLine("          end");
+        builder.AppendLine("          local normalLength = math.sqrt(nx * nx + ny * ny + nz * nz)");
+        builder.AppendLine("          if normalLength > 0 then nx, ny, nz = nx / normalLength, ny / normalLength, nz / normalLength end");
+        builder.AppendLine("          vertex:setPos(px, py, pz)");
+        builder.AppendLine("          vertex:setNormal(nx, ny, nz)");
+        builder.AppendLine("        end");
+        builder.AppendLine("      end");
+        builder.AppendLine("    end");
+        builder.AppendLine("  end");
+        builder.AppendLine("end");
+        builder.AppendLine("events.RENDER:register(updateSkinning)");
+
+        return Encoding.UTF8.GetBytes(builder.ToString());
+    }
+
+    private static string QuoteLua(string value) =>
+        "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
+
+    private static string LuaNumber(float value) =>
+        value.ToString("R", CultureInfo.InvariantCulture);
+
     private static object CreateMeshElement(MeshPart part, string elementUuid)
     {
         var vertexKeys = new string[part.Vertices.Count];
