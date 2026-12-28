@@ -51,7 +51,8 @@ public static class FiguraAvatarWriter
         string ParentType,
         IReadOnlyList<Vector3> Vertices,
         IReadOnlyList<MeshFace> Faces,
-        IReadOnlyList<Vector3>? SkinningPivots = null);
+        IReadOnlyList<Vector3>? SkinningPivots = null,
+        IReadOnlyList<Vector3>? SkinningBindRotations = null);
 
     /// <summary>
     /// A lossless PNG texture stored as a separate file inside the avatar ZIP.
@@ -292,6 +293,15 @@ public static class FiguraAvatarWriter
                     .Append(LuaNumber(pivot.Y)).Append(", ").Append(LuaNumber(pivot.Z)).AppendLine("},");
             }
             builder.AppendLine("    },");
+            builder.AppendLine("    bindRotations = {");
+            var bindRotations = part.SkinningBindRotations ?? Array.Empty<Vector3>();
+            for (var anchor = 0; anchor < 6; anchor++)
+            {
+                var rotation = anchor < bindRotations.Count ? bindRotations[anchor] : Vector3.Zero;
+                builder.Append("      {").Append(LuaNumber(rotation.X)).Append(", ")
+                    .Append(LuaNumber(rotation.Y)).Append(", ").Append(LuaNumber(rotation.Z)).AppendLine("},");
+            }
+            builder.AppendLine("    },");
             builder.AppendLine("    channels = {");
 
             var byTexture = new Dictionary<int, List<IReadOnlyList<SkinningWeight>>>();
@@ -407,11 +417,13 @@ public static class FiguraAvatarWriter
         builder.AppendLine("            local anchor, weight = influence[1], influence[2]");
         builder.AppendLine("            local pivot = mesh.pivots[anchor]");
         builder.AppendLine("            local transform = state[anchor]");
-        builder.AppendLine("            local relative = transform.rotation:apply(base[1] - pivot[1], base[2] - pivot[2], base[3] - pivot[3])");
+        builder.AppendLine("            local bindRotation = matrices.rotation4(mesh.bindRotations[anchor])");
+            builder.AppendLine("            local deltaRotation = transform.rotation:copy():rightMultiply(bindRotation:inverted())");
+            builder.AppendLine("            local relative = deltaRotation:apply(base[1] - pivot[1], base[2] - pivot[2], base[3] - pivot[3])");
         builder.AppendLine("            px = px + (pivot[1] + transform.position.x + relative.x) * weight");
         builder.AppendLine("            py = py + (pivot[2] + transform.position.y + relative.y) * weight");
         builder.AppendLine("            pz = pz + (pivot[3] + transform.position.z + relative.z) * weight");
-        builder.AppendLine("            local normal = transform.rotation:applyDir(base[4], base[5], base[6])");
+        builder.AppendLine("            local normal = deltaRotation:applyDir(base[4], base[5], base[6])");
         builder.AppendLine("            nx = nx + normal.x * weight");
         builder.AppendLine("            ny = ny + normal.y * weight");
         builder.AppendLine("            nz = nz + normal.z * weight");
