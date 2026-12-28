@@ -136,7 +136,7 @@ public static class FiguraAvatarWriter
             {
                 name = parentGroup.Key,
                 uuid = parentUuid,
-                origin = new[] { 0f, 0f, 0f },
+                origin = ParentTypeOrigin(parentGroup.Key),
                 rotation = new[] { 0f, 0f, 0f },
                 shade = true,
                 visibility = true,
@@ -385,6 +385,18 @@ public static class FiguraAvatarWriter
             throw new InvalidDataException(
                 $"PNG dimensions are {width}x{height}; expected {expectedWidth}x{expectedHeight}.");
     }
+
+    // Keep parent-type pivots aligned with the standard Figura/Blockbench player rig.
+    // These are model-space coordinates in the 32-unit-tall player reference model.
+    private static float[] ParentTypeOrigin(string parentType) => parentType switch
+    {
+        "Head" or "Body" => [0f, 24f, 0f],
+        "RightArm" => [5f, 22f, 0f],
+        "LeftArm" => [-5f, 22f, 0f],
+        "RightLeg" => [1.9f, 12f, 0f],
+        "LeftLeg" => [-1.9f, 12f, 0f],
+        _ => [0f, 0f, 0f]
+    };
 
     private static int ParentTypeOrder(string parentType) => parentType switch
     {
