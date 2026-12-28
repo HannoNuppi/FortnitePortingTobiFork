@@ -60,7 +60,7 @@ Current limitations:
 2. **No emotes or skeletal animations.** Animation montages, curves, notifies, and timing are not converted.
 3. **No edit styles yet.** The exporter resolves the base character parts and material overrides. ItemVariant/style selection and mesh replacement styles require another pass.
 4. **Diffuse-only material extraction.** Normal, roughness, metallic, opacity, emissive, and other Unreal-specific shader inputs are not baked yet. Figura documents an emissive `_e` texture convention; normal/specular maps are not currently functional in standard rendering.
-5. **No automatic body-pivot calibration.** Unreal-to-Blockbench axis conversion and scale are in place, but the first in-game test is required to tune root alignment and head/body pivots.
+5. **Player reference calibration.** Unreal centimeters now map 180 cm to the standard 32-unit Blockbench player height. Figura `Head` and `Body` groups use the standard `(0, 24, 0)` pivot; the writer also has standard arm/leg pivot coordinates ready for future per-limb groups. The exact Fortnite skeleton-to-player pose still needs in-game validation.
 6. **No Nanite geometry reconstruction.** The exporter uses the normal non-Nanite LOD path. It does not reconstruct Nanite's virtualized geometry representation.
 
 ## CPM remains available as a secondary format
@@ -73,7 +73,7 @@ CPM is useful as a secondary, more cube-oriented export. It is not the recommend
 
 ## Validation status
 
-GitHub Actions Run #19 successfully compiled the external-texture and streaming implementation. The generated avatar has also been confirmed to load in Figura. The in-game report identified remaining calibration work for orientation, player scale, pivots, and material appearance; the new archive script addresses the vanilla-skin overlay separately. A successful C# build does not prove that every outfit is correctly aligned or textured.
+GitHub Actions Run #19 successfully compiled the external-texture and streaming implementation. The generated avatar has also been confirmed to load in Figura. The in-game report identified remaining calibration work for orientation, player scale, pivots, and material appearance. This revision corrects the standard Figura Head/Body pivots and calibrates the Fortnite centimeter scale to the 32-unit player model. A successful C# build does not prove that every outfit is correctly aligned or textured.
 
 ## Validation checklist
 
