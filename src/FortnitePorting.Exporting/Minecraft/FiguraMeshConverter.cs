@@ -224,6 +224,7 @@ public static class FiguraMeshConverter
         IReadOnlyList<AnchorWeight> c)
     {
         Span<float> totals = stackalloc float[AnchorCount];
+        totals.Clear();
         AddWeights(a, totals);
         AddWeights(b, totals);
         AddWeights(c, totals);
@@ -297,7 +298,7 @@ public static class FiguraMeshConverter
     private static int ClassifyBoneName(string name)
     {
         var value = name.ToLowerInvariant();
-        var tokens = value.Split(['_', '-', '.', ' '], StringSplitOptions.RemoveEmptyEntries);
+        var tokens = value.Split(new[] { '_', '-', '.', ' ' }, StringSplitOptions.RemoveEmptyEntries);
         var left = value.Contains("left", StringComparison.Ordinal) ||
                    tokens.Any(token => token is "l" or "lf");
         var right = value.Contains("right", StringComparison.Ordinal) ||
