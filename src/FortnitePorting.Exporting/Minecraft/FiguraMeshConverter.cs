@@ -28,7 +28,7 @@ public static class FiguraMeshConverter
         Func<int, int>? uvSetResolver = null,
         Func<int, Vector2, Vector2>? remapUv = null,
         float unrealCentimetersToBlockbenchPixels = 32f / 180f,
-        bool flipV = true,
+        bool flipV = false,
         bool reverseWinding = true)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -48,14 +48,14 @@ public static class FiguraMeshConverter
         var vertices = new List<Vector3>(lod.Vertices.Length);
         foreach (var vertex in lod.Vertices)
         {
-            // Unreal: X forward, Y right, Z up.
-            // Blockbench's conventional front is North (-Z): map UE forward to -Z,
-            // UE right to +X, and UE up to +Y.
+            // Fortnite's character mesh local basis is quarter-turned relative to
+            // the standard Unreal world basis used by the earlier converter.
+            // Map the mesh X/Y axes into Blockbench X/Z and keep Z vertical.
             // 180 Unreal centimeters map to the standard 32-unit player model height.
             var position = new Vector3(
-                (float)vertex.Position.Y,
+                (float)vertex.Position.X,
                 (float)vertex.Position.Z,
-                -(float)vertex.Position.X) * unrealCentimetersToBlockbenchPixels;
+                (float)vertex.Position.Y) * unrealCentimetersToBlockbenchPixels;
 
             if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
                 throw new InvalidOperationException($"Skeletal mesh '{source.Name}' contains a non-finite vertex.");
