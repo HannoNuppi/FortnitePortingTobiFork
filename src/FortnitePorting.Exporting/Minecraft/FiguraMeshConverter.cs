@@ -47,9 +47,11 @@ public static class FiguraMeshConverter
         var bones = source.Bones;
         var boneAnchorIndices = BuildBoneAnchorMap(bones);
         var componentTransforms = BuildBoneComponentTransforms(bones);
-        var selectedBones = Enumerable.Range(0, AnchorCount)
-            .Select(anchor => FindAnchorBone(bones, boneAnchorIndices, anchor))
-            .ToArray();
+        var selectedBones = bones.Length == 0
+            ? Enumerable.Repeat(-1, AnchorCount).ToArray()
+            : Enumerable.Range(0, AnchorCount)
+                .Select(anchor => FindAnchorBone(bones, boneAnchorIndices, anchor))
+                .ToArray();
         var lod = source.LODs.FirstOrDefault(candidate => !candidate.IsNanite)
             ?? source.LODs.FirstOrDefault();
 
@@ -96,7 +98,7 @@ public static class FiguraMeshConverter
             }
         }
 
-        var selectedIndices = selectedBones.ToHashSet();
+        var selectedIndices = selectedBones.Where(index => index >= 0).ToHashSet();
         var boneDiagnostics = Enumerable.Range(0, bones.Length).Select(index =>
         {
             var bone = bones[index];
@@ -129,19 +131,19 @@ public static class FiguraMeshConverter
         var anchorDiagnostics = Enumerable.Range(0, AnchorCount).Select(anchor =>
         {
             var selected = selectedBones[anchor];
-            var component = componentTransforms[selected];
-            var sourcePivot = ConvertPosition(
-                component.Translation,
-                unrealCentimetersToBlockbenchPixels,
-                rotate180Degrees);
+            var hasSelectedBone = selected >= 0 && selected < componentTransforms.Length;
+            var component = hasSelectedBone ? componentTransforms[selected] : FTransform.Identity;
+            var sourcePivot = hasSelectedBone
+                ? ConvertPosition(component.Translation, unrealCentimetersToBlockbenchPixels, rotate180Degrees)
+                : Vector3.Zero;
             var targetPivot = ParentTypeOrigin(ParentTypeForAnchor(anchor));
 
             return new
             {
                 parentType = ParentTypeForAnchor(anchor),
                 selectedBoneIndex = selected,
-                selectedBoneName = bones.Length > 0 ? bones[selected].Name : null,
-                selectedBoneParentIndex = bones.Length > 0 ? bones[selected].ParentIndex : -1,
+                selectedBoneName = hasSelectedBone ? bones[selected].Name : null,
+                selectedBoneParentIndex = hasSelectedBone ? bones[selected].ParentIndex : -1,
                 sourcePivot = ToArray(sourcePivot),
                 targetPivot = ToArray(targetPivot),
                 convertedComponentRotation = ToArray(ConvertRotation(component.Rotation, rotate180Degrees)),
