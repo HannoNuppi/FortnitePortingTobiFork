@@ -24,10 +24,8 @@ public static class FiguraAvatarWriter
         WriteIndented = false
     };
 
-    // Loading a custom model does not automatically hide the vanilla player.
-    // Figura executes every Lua file found in the avatar archive.
-    private static readonly byte[] AvatarScript =
-        "vanilla_model.PLAYER:setVisible(false)\n"u8.ToArray();
+    private const string ModelRootName = "fortnite_outfit";
+    private const string RigGroupName = "FortniteRig";
 
     private static readonly HashSet<string> SupportedParentTypes = new(StringComparer.Ordinal)
     {
