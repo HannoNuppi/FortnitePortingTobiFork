@@ -226,7 +226,8 @@ public static class FiguraAvatarWriter
                 var metadata = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     name = avatarName,
-                    description = "Imported from Fortnite Porting"
+                    description = "Imported from Fortnite Porting",
+                    autoScripts = new[] { "script" }
                 }, JsonOptions);
 
                 WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);

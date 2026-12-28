@@ -17,7 +17,7 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 ### Figura archive and Blockbench format
 
 - Each export is a ZIP containing `avatar.json`, `models/fortnite_outfit.bbmodel`, a root-level `script.lua`, and external PNG files under `textures/`.
-- The generated Lua script runs `vanilla_model.PLAYER:setVisible(false)` so Figura hides the vanilla player skin and cape while the imported outfit is rendered.
+- The generated Lua script runs `vanilla_model.PLAYER:setVisible(false)` so Figura hides the vanilla player skin and cape while the imported outfit is rendered. `avatar.json` explicitly lists `autoScripts: ["script"]` so the hide script is selected at avatar initialization.
 - The Blockbench project declares `meta.format_version = "5.0"` and `meta.model_format = "free"` (Generic Model).
 - Groups and their outliner hierarchy are emitted as separate Blockbench 5 fields.
 - Texture metadata uses external, relative paths. Those paths resolve from `models/fortnite_outfit.bbmodel` to the PNG files in the same avatar folder.
