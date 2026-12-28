@@ -58,6 +58,8 @@ public static class FiguraAvatarWriter
         string RelativePath,
         int Width,
         int Height,
+        int UvWidth,
+        int UvHeight,
         string FilePath);
 
     /// <summary>
@@ -100,8 +102,8 @@ public static class FiguraAvatarWriter
                 @namespace = "",
                 width = texture.Width,
                 height = texture.Height,
-                uv_width = texture.Width,
-                uv_height = texture.Height,
+                uv_width = texture.UvWidth,
+                uv_height = texture.UvHeight,
                 visible = true,
                 saved = true,
                 @internal = false
@@ -348,8 +350,8 @@ public static class FiguraAvatarWriter
         ArgumentException.ThrowIfNullOrWhiteSpace(texture.RelativePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(texture.FilePath);
 
-        if (texture.Width <= 0 || texture.Height <= 0)
-            throw new InvalidDataException($"Texture '{texture.Name}' has invalid dimensions.");
+        if (texture.Width <= 0 || texture.Height <= 0 || texture.UvWidth <= 0 || texture.UvHeight <= 0)
+            throw new InvalidDataException($"Texture '{texture.Name}' has invalid image or UV dimensions.");
 
         var archivePath = texture.EntryPath.Replace('\\', '/');
         if (Path.IsPathRooted(archivePath) ||
