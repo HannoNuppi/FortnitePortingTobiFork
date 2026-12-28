@@ -460,7 +460,9 @@ public static class FiguraAvatarWriter
                 faceUvs.Add(faceVertices[corner], [uv.X, uv.Y]);
             }
 
-            faces.Add("f" + faceIndex.ToString(System.Globalization.CultureInfo.InvariantCulture), new
+            // Figura's Blockbench parser may iterate JSON maps in lexical key order.
+            // Fixed-width numeric IDs preserve the same face order used by the skinning weights.
+            faces.Add("f" + faceIndex.ToString("D10", System.Globalization.CultureInfo.InvariantCulture), new
             {
                 vertices = faceVertices,
                 uv = faceUvs,
