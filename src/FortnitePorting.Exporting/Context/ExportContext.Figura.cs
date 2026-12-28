@@ -64,17 +64,18 @@ public partial class ExportContext
                 for (var slot = 0; slot < dto.Materials.Length; slot++)
                 {
                     var key = $"{meshKey}::material::{slot}";
-                    slotKeys[slot] = key;
-
+                    var textureSetName = $"FortniteMaterial_{partIndex:D3}_{slot:D2}";
                     var material = ResolveMaterial(dto.Materials[slot].Material);
                     material = ResolveMaterialOverride(characterPart, slot) ?? material;
 
-                    slotUvSets[slot] = AddMaterialTexture(
+                    slotUvSets[slot] = AddMaterialTextures(
                         textureBuilder,
                         key,
+                        textureSetName,
                         material,
                         figuraOptions,
                         numTexCoords);
+                    slotKeys[slot] = $"{key}::diffuse";
                 }
             }
 
@@ -201,9 +202,10 @@ public partial class ExportContext
         return null;
     }
 
-    private int AddMaterialTexture(
+    private int AddMaterialTextures(
         FiguraTextureCollectionBuilder textures,
-        string key,
+        string keyPrefix,
+        string textureSetName,
         UMaterialInterface? material,
         ExportOptions exportOptions,
         int numTexCoords)
@@ -212,8 +214,6 @@ public partial class ExportContext
         material?.GetParams(parameters, EMaterialDepth.AllLayers);
 
         // CUE4Parse maps material texture parameters to the mesh UV channels.
-        // Keep every diffuse layer candidate so a material using a non-zero UV set
-        // does not silently sample UV0.
         var diffuseNames = CMaterialParams2.Diffuse
             .Select(names => names.ToArray())
             .ToArray();
@@ -221,6 +221,11 @@ public partial class ExportContext
             .Append(CMaterialParams2.FallbackDiffuse)
             .ToArray();
 
+        var uvSet = 0;
+        var uvWidth = 16;
+        var uvHeight = 16;
+        var diffuseKey = $"{keyPrefix}::diffuse";
+        var hasDiffuse = false;
         var mappings = parameters.GetTextureMapping(Math.Max(1, numTexCoords), diffuseNames);
         if (mappings.Length > 0)
         {
@@ -237,10 +242,12 @@ public partial class ExportContext
                     var decoded = diffuseTexture.Decode(exportOptions);
                     if (decoded is not null)
                     {
-                        // Preserve decoded source dimensions. The collection builder
-                        // encodes PNG losslessly and does not resize or atlas-pack it.
-                        textures.AddTexture(key, decoded.ToSkBitmap());
-                        return mapping.UVSet;
+                        var bitmap = decoded.ToSkBitmap();
+                        uvWidth = bitmap.Width;
+                        uvHeight = bitmap.Height;
+                        textures.AddTexture(diffuseKey, bitmap, textureSetName, uvWidth, uvHeight);
+                        uvSet = mapping.UVSet;
+                        hasDiffuse = true;
                     }
                 }
                 catch (Exception exception)
@@ -250,14 +257,70 @@ public partial class ExportContext
             }
         }
 
-        FLinearColor? diffuseColor = null;
-        if (parameters.TryGetLinearColor(out var color, CMaterialParams2.DiffuseColors[0]))
-            diffuseColor = color;
+        if (!hasDiffuse)
+        {
+            FLinearColor? diffuseColor = null;
+            if (parameters.TryGetLinearColor(out var color, CMaterialParams2.DiffuseColors[0]))
+                diffuseColor = color;
 
-        textures.AddSolidColor(key, diffuseColor);
-        return 0;
+            textures.AddSolidColor(diffuseKey, diffuseColor, textureSetName, uvWidth, uvHeight);
+        }
+
+        // Figura associates channels by the common texture name and suffix:
+        // _n = normal, _s = specular, _e = emissive. Match their UV size to
+        // the diffuse map so secondary channels can keep their own pixel sizes.
+        AddOptionalMaterialTexture(
+            textures, $"{keyPrefix}::normal", textureSetName + "_n",
+            parameters, CMaterialParams2.Normals[0].Append(CMaterialParams2.FallbackNormals).ToArray(),
+            exportOptions, uvWidth, uvHeight, material);
+        AddOptionalMaterialTexture(
+            textures, $"{keyPrefix}::specular", textureSetName + "_s",
+            parameters, CMaterialParams2.SpecularMasks[0].Append(CMaterialParams2.FallbackSpecularMasks).ToArray(),
+            exportOptions, uvWidth, uvHeight, material);
+        AddOptionalMaterialTexture(
+            textures, $"{keyPrefix}::emissive", textureSetName + "_e",
+            parameters, CMaterialParams2.Emissive[0].Append(CMaterialParams2.FallbackEmissive).ToArray(),
+            exportOptions, uvWidth, uvHeight, material);
+
+        return uvSet;
     }
 
+    private static void AddOptionalMaterialTexture(
+        FiguraTextureCollectionBuilder textures,
+        string key,
+        string textureName,
+        CMaterialParams2 parameters,
+        string[] parameterNames,
+        ExportOptions exportOptions,
+        int uvWidth,
+        int uvHeight,
+        UMaterialInterface? material)
+    {
+        if (!parameters.TryGetTexture2d(out var sourceTexture, parameterNames))
+            return;
+
+        try
+        {
+            var decoded = sourceTexture.Decode(exportOptions);
+            if (decoded is null)
+                return;
+
+            textures.AddTexture(
+                key,
+                decoded.ToSkBitmap(),
+                textureName,
+                uvWidth,
+                uvHeight);
+        }
+        catch (Exception exception)
+        {
+            Log.Warning(
+                exception,
+                "Could not decode {TextureChannel} texture for Figura material {Material}",
+                textureName,
+                material?.Name ?? "Unknown");
+        }
+    }
     private sealed record FiguraPartDescriptor(
         string DisplayName,
         USkeletalMesh Mesh,
