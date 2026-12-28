@@ -143,7 +143,8 @@ public partial class ExportContext
             outputPath,
             avatarName: outfit.Name,
             blockbenchModel: blockbenchModel,
-            textures: textureCollection.Textures);
+            textures: textureCollection.Textures,
+            parts: outputParts);
     }
 
     private ExportOptions CreateFiguraExportOptions()
