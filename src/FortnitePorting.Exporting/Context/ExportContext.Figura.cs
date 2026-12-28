@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using System.Text.Json;
 using CUE4Parse_Conversion.Dto;
 using CUE4Parse_Conversion.Options;
 using CUE4Parse_Conversion.Textures;
@@ -96,6 +97,7 @@ public partial class ExportContext
 
         var textureCollection = textureBuilder.Build();
         var outputParts = new List<FiguraAvatarWriter.MeshPart>(descriptors.Count);
+        var rigDiagnostics = new List<object>(descriptors.Count);
 
         foreach (var descriptor in descriptors)
         {
@@ -132,18 +134,23 @@ public partial class ExportContext
                 });
 
             outputParts.AddRange(meshParts);
+            rigDiagnostics.Add(FiguraMeshConverter.CreateRigDiagnosticReport(dto));
         }
 
         var blockbenchModel = FiguraAvatarWriter.BuildBlockbenchModel(
             modelName: outfit.Name,
             textures: textureCollection.Textures,
             parts: outputParts);
+        var diagnosticsJson = JsonSerializer.SerializeToUtf8Bytes(
+            new { schemaVersion = 1, meshes = rigDiagnostics },
+            new JsonSerializerOptions { WriteIndented = true });
 
         FiguraAvatarWriter.WriteAvatar(
             outputPath,
             avatarName: outfit.Name,
             blockbenchModel: blockbenchModel,
-            textures: textureCollection.Textures);
+            textures: textureCollection.Textures,
+            diagnosticsJson: diagnosticsJson);
     }
 
     private ExportOptions CreateFiguraExportOptions()
