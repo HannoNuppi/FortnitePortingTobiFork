@@ -75,7 +75,8 @@ public static class FiguraMeshConverter
         var inverseBindRotations = BuildAnchorInverseBindRotations(
             source.Bones,
             boneAnchorIndices,
-            boneComponentTransforms);
+            boneComponentTransforms,
+            rotate180Degrees);
         var targetPivots = BuildAnchorTargetPivots();
 
         var vertices = new Vector3[lod.Vertices.Length];
@@ -396,7 +397,8 @@ public static class FiguraMeshConverter
     private static Quaternion[] BuildAnchorInverseBindRotations(
         IReadOnlyList<MeshBoneDto> bones,
         IReadOnlyList<int> boneAnchorIndices,
-        IReadOnlyList<FTransform> componentTransforms)
+        IReadOnlyList<FTransform> componentTransforms,
+        bool rotate180Degrees)
     {
         var rotations = new Quaternion[AnchorCount];
         Array.Fill(rotations, Quaternion.Identity);
@@ -408,12 +410,13 @@ public static class FiguraMeshConverter
             var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
             var source = componentTransforms[selected].Rotation;
 
-            // Convert the quaternion's axial vector through the same reflected
-            // coordinate basis used for Fortnite positions, including the 180 turn.
+            // Rotate the quaternion through the same basis as ConvertPosition.
+            // The base axis permutation is (Z, X, Y); the optional 180-degree
+            // yaw negates the converted X and Z components.
             var converted = new Quaternion(
+                rotate180Degrees ? -source.Z : source.Z,
                 source.X,
-                -source.Z,
-                source.Y,
+                rotate180Degrees ? -source.Y : source.Y,
                 source.W);
             var lengthSquared = converted.LengthSquared();
             if (!float.IsFinite(lengthSquared) || lengthSquared <= 1e-12f)
@@ -533,7 +536,11 @@ public static class FiguraMeshConverter
 
     private static Vector3 ConvertPosition(FVector position, float scale, bool rotate180Degrees)
     {
-        var converted = new Vector3(position.X, position.Z, position.Y);
+        // The uploaded in-game avatar bounds show that Fortnite's mesh-local X axis
+        // is the character's vertical axis for this asset family. Map it to Blockbench Y,
+        // move the former vertical axis to the horizontal plane, then apply the requested
+        // 180-degree turn around the new vertical axis.
+        var converted = new Vector3(position.Z, position.X, position.Y);
         if (rotate180Degrees)
         {
             converted.X = -converted.X;
