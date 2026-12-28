@@ -4,6 +4,8 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
+using System.Text;
+using System.Globalization;
 using System.Text.Json;
 
 namespace FortnitePorting.Exporting.Minecraft;
@@ -34,19 +36,24 @@ public static class FiguraAvatarWriter
         "RightArm",
         "LeftArm",
         "RightLeg",
-        "LeftLeg"
+        "LeftLeg",
+        RigGroupName
     };
+
+    public sealed record SkinningWeight(int AnchorIndex, float Weight);
 
     public sealed record MeshFace(
         IReadOnlyList<int> VertexIndices,
         IReadOnlyList<Vector2> Uvs,
-        int TextureIndex = 0);
+        int TextureIndex = 0,
+        IReadOnlyList<SkinningWeight>[]? SkinningWeights = null);
 
     public sealed record MeshPart(
         string Name,
         string ParentType,
         IReadOnlyList<Vector3> Vertices,
-        IReadOnlyList<MeshFace> Faces);
+        IReadOnlyList<MeshFace> Faces,
+        IReadOnlyList<Vector3>? SkinningPivots = null);
 
     /// <summary>
     /// A lossless PNG texture stored as a separate file inside the avatar ZIP.
@@ -186,6 +193,7 @@ public static class FiguraAvatarWriter
         string avatarName,
         ReadOnlySpan<byte> blockbenchModel,
         IReadOnlyList<TextureAsset> textures,
+        IReadOnlyCollection<MeshPart>? parts = null,
         ReadOnlySpan<byte> iconPng = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
@@ -204,7 +212,8 @@ public static class FiguraAvatarWriter
         if (icon.Length > 0)
             ValidatePng(icon, null, null);
 
-        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + AvatarScript.LongLength;
+        var avatarScript = BuildAvatarScript(parts ?? Array.Empty<MeshPart>(), textures);
+        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + avatarScript.LongLength;
         foreach (var texture in textures)
         {
             ValidateTexture(texture);
@@ -234,7 +243,7 @@ public static class FiguraAvatarWriter
 
                 WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);
                 WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel, CompressionLevel.Optimal);
-                WriteEntry(archive, "script.lua", AvatarScript, CompressionLevel.Optimal);
+                WriteEntry(archive, "script.lua", avatarScript, CompressionLevel.Optimal);
 
                 foreach (var texture in textures)
                     WriteFileEntry(archive, texture.EntryPath, texture.FilePath);
@@ -403,12 +412,13 @@ public static class FiguraAvatarWriter
 
     private static int ParentTypeOrder(string parentType) => parentType switch
     {
-        "Head" => 0,
-        "Body" => 1,
-        "RightArm" => 2,
-        "LeftArm" => 3,
-        "RightLeg" => 4,
-        "LeftLeg" => 5,
+        RigGroupName => 0,
+        "Head" => 1,
+        "Body" => 2,
+        "RightArm" => 3,
+        "LeftArm" => 4,
+        "RightLeg" => 5,
+        "LeftLeg" => 6,
         _ => int.MaxValue
     };
 
