@@ -226,6 +226,7 @@ public partial class ExportContext
         {
             var mapping = mappings[0];
             if (mapping.UVSet >= 0 &&
+                mapping.UVSet < numTexCoords &&
                 mapping.UVSet < diffuseNames.Length &&
                 mapping.Index >= 0 &&
                 mapping.Index < diffuseNames[mapping.UVSet].Length &&
