@@ -16,7 +16,8 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 
 ### Figura archive and Blockbench format
 
-- Each export is a ZIP containing `avatar.json`, `models/fortnite_outfit.bbmodel`, and external PNG files under `textures/`.
+- Each export is a ZIP containing `avatar.json`, `models/fortnite_outfit.bbmodel`, a root-level `script.lua`, and external PNG files under `textures/`.
+- The generated Lua script runs `vanilla_model.PLAYER:setVisible(false)` so Figura hides the vanilla player skin and cape while the imported outfit is rendered.
 - The Blockbench project declares `meta.format_version = "5.0"` and `meta.model_format = "free"` (Generic Model).
 - Groups and their outliner hierarchy are emitted as separate Blockbench 5 fields.
 - Texture metadata uses external, relative paths. Those paths resolve from `models/fortnite_outfit.bbmodel` to the PNG files in the same avatar folder.
@@ -72,7 +73,7 @@ CPM is useful as a secondary, more cube-oriented export. It is not the recommend
 
 ## Validation status
 
-The previous implementation compiled successfully on GitHub Actions before the latest format/texture changes. The new external-texture and streaming changes still need a clean build and an in-game Figura test. A successful C# build does not prove that Figura accepts the generated ZIP.
+GitHub Actions Run #19 successfully compiled the external-texture and streaming implementation. The generated avatar has also been confirmed to load in Figura. The in-game report identified remaining calibration work for orientation, player scale, pivots, and material appearance; the new archive script addresses the vanilla-skin overlay separately. A successful C# build does not prove that every outfit is correctly aligned or textured.
 
 ## Validation checklist
 
