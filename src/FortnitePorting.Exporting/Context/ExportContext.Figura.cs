@@ -53,9 +53,14 @@ public partial class ExportContext
             var type = characterPart.GetEnumOrDefault("CharacterPartType", EFortCustomPartType.Head);
             var meshKey = $"{skeletalMesh.GetPathName()}::{partIndex}";
             var slotKeys = new Dictionary<int, string>();
+            var slotUvSets = new Dictionary<int, int>();
 
             using (var dto = new SkeletalMeshDto(skeletalMesh, figuraOptions))
             {
+                var sourceLod = dto.LODs.FirstOrDefault(candidate => !candidate.IsNanite)
+                    ?? dto.LODs.FirstOrDefault();
+                var numTexCoords = sourceLod is null ? 1 : sourceLod.ExtraUvs.Length + 1;
+
                 for (var slot = 0; slot < dto.Materials.Length; slot++)
                 {
                     var key = $"{meshKey}::material::{slot}";
@@ -64,7 +69,12 @@ public partial class ExportContext
                     var material = ResolveMaterial(dto.Materials[slot].Material);
                     material = ResolveMaterialOverride(characterPart, slot) ?? material;
 
-                    AddMaterialTexture(textureBuilder, key, material, figuraOptions);
+                    slotUvSets[slot] = AddMaterialTexture(
+                        textureBuilder,
+                        key,
+                        material,
+                        figuraOptions,
+                        numTexCoords);
                 }
             }
 
@@ -76,6 +86,7 @@ public partial class ExportContext
                 Mesh: skeletalMesh,
                 PartType: type,
                 MaterialKeys: slotKeys,
+                MaterialUvSets: slotUvSets,
                 DefaultMaterialKey: defaultKey));
         }
 
@@ -100,11 +111,17 @@ public partial class ExportContext
                 return textureCollection.Get(key);
             }
 
+            int ResolveUvSet(int materialIndex) =>
+                descriptor.MaterialUvSets.TryGetValue(materialIndex, out var selectedUvSet)
+                    ? selectedUvSet
+                    : 0;
+
             var meshPart = FiguraMeshConverter.Convert(
                 dto,
                 descriptor.DisplayName,
                 descriptor.PartType,
                 textureIndexResolver: materialIndex => ResolveTexture(materialIndex).Index,
+                uvSetResolver: ResolveUvSet,
                 remapUv: (materialIndex, normalizedUv) =>
                 {
                     var texture = ResolveTexture(materialIndex);
@@ -184,31 +201,51 @@ public partial class ExportContext
         return null;
     }
 
-    private void AddMaterialTexture(FiguraTextureCollectionBuilder textures, string key, UMaterialInterface? material, ExportOptions exportOptions)
+    private int AddMaterialTexture(
+        FiguraTextureCollectionBuilder textures,
+        string key,
+        UMaterialInterface? material,
+        ExportOptions exportOptions,
+        int numTexCoords)
     {
         var parameters = new CMaterialParams2();
         material?.GetParams(parameters, EMaterialDepth.AllLayers);
 
-        var diffuseNames = CMaterialParams2.Diffuse[0]
+        // CUE4Parse maps material texture parameters to the mesh UV channels.
+        // Keep every diffuse layer candidate so a material using a non-zero UV set
+        // does not silently sample UV0.
+        var diffuseNames = CMaterialParams2.Diffuse
+            .Select(names => names.ToArray())
+            .ToArray();
+        diffuseNames[0] = diffuseNames[0]
             .Append(CMaterialParams2.FallbackDiffuse)
             .ToArray();
 
-        if (parameters.TryGetTexture2d(out var diffuseTexture, diffuseNames))
+        var mappings = parameters.GetTextureMapping(Math.Max(1, numTexCoords), diffuseNames);
+        if (mappings.Length > 0)
         {
-            try
+            var mapping = mappings[0];
+            if (mapping.UVSet >= 0 &&
+                mapping.UVSet < diffuseNames.Length &&
+                mapping.Index >= 0 &&
+                mapping.Index < diffuseNames[mapping.UVSet].Length &&
+                parameters.TryGetTexture2d(out var diffuseTexture, diffuseNames[mapping.UVSet][mapping.Index]))
             {
-                var decoded = diffuseTexture.Decode(exportOptions);
-                if (decoded is not null)
+                try
                 {
-                    // Preserve decoded source dimensions. The collection builder
-                    // encodes PNG losslessly and does not resize or atlas-pack it.
-                    textures.AddTexture(key, decoded.ToSkBitmap());
-                    return;
+                    var decoded = diffuseTexture.Decode(exportOptions);
+                    if (decoded is not null)
+                    {
+                        // Preserve decoded source dimensions. The collection builder
+                        // encodes PNG losslessly and does not resize or atlas-pack it.
+                        textures.AddTexture(key, decoded.ToSkBitmap());
+                        return mapping.UVSet;
+                    }
                 }
-            }
-            catch (Exception exception)
-            {
-                Log.Warning(exception, "Could not decode diffuse texture for Figura material {Material}; using its base-color tint", material?.Name ?? "Unknown");
+                catch (Exception exception)
+                {
+                    Log.Warning(exception, "Could not decode diffuse texture for Figura material {Material}; using its base-color tint", material?.Name ?? "Unknown");
+                }
             }
         }
 
@@ -217,6 +254,7 @@ public partial class ExportContext
             diffuseColor = color;
 
         textures.AddSolidColor(key, diffuseColor);
+        return 0;
     }
 
     private sealed record FiguraPartDescriptor(
@@ -224,5 +262,6 @@ public partial class ExportContext
         USkeletalMesh Mesh,
         EFortCustomPartType PartType,
         IReadOnlyDictionary<int, string> MaterialKeys,
+        IReadOnlyDictionary<int, int> MaterialUvSets,
         string DefaultMaterialKey);
 }

@@ -25,7 +25,7 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 
 ### Geometry and texture quality
 
-- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It does not decimate or weld the mesh.
+- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It maps Unreal `+X` forward to Blockbench North (`-Z`), Unreal `+Y` right to Blockbench `+X`, and Unreal `+Z` up to Blockbench `+Y`. It does not decimate or weld the mesh.
 - `FiguraTextureCollectionBuilder` retains the full decoded width and height of each diffuse texture. It writes one lossless PNG per material, with no 512-pixel resize and no 2048 × 4096 atlas cap.
 - Texture bitmaps are encoded to temporary files as they are collected, then streamed into the ZIP. This reduces peak memory use compared with keeping the entire texture set as decoded bitmaps.
 - ZIP output has a 1 GiB uncompressed-payload limit. It is intended for local use; no cloud-upload cap is applied by this exporter.
@@ -34,7 +34,7 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 
 - `ExportContext.ExportFiguraOutfit` resolves the Outfit's `BaseCharacterParts`, with the HeroDefinition specialization fallback used by the normal Outfit exporter.
 - Character-part material overrides are applied per material slot.
-- Diffuse/BaseColor textures are resolved through CUE4Parse's layered material-parameter resolver.
+- Diffuse/BaseColor textures are resolved through CUE4Parse's layered material-parameter resolver, including its material-to-UV-channel mapping. The exporter now reads the selected UV channel for each material section instead of always using UV0.
 - If a material has no readable diffuse texture, the exporter uses its BaseColor tint or a white fallback.
 - The exporter writes one local `.zip` avatar per selected Outfit.
 
@@ -59,7 +59,7 @@ Current limitations:
 1. **No Fortnite skinning or live bone deformation.** The mesh is exported in its decoded reference pose as static geometry. Broad Figura parent groups such as `Head` and `Body` do not reproduce the original per-bone skinning.
 2. **No emotes or skeletal animations.** Animation montages, curves, notifies, and timing are not converted.
 3. **No edit styles yet.** The exporter resolves the base character parts and material overrides. ItemVariant/style selection and mesh replacement styles require another pass.
-4. **Diffuse-only material extraction.** Normal, roughness, metallic, opacity, emissive, and other Unreal-specific shader inputs are not baked yet. Figura documents an emissive `_e` texture convention; normal/specular maps are not currently functional in standard rendering.
+4. **Diffuse-only material extraction and approximate mesh shading.** Normal, roughness, metallic, opacity, emissive, and other Unreal-specific shader inputs are not baked yet. The Blockbench mesh format used here does not carry Fortnite's original per-vertex normals; Figura calculates face normals from the triangles and can smooth them, so the result cannot reproduce Unreal's exact shading. Figura documents an emissive `_e` texture convention; normal/specular maps are not currently functional in standard rendering.
 5. **Player reference calibration.** Unreal centimeters now map 180 cm to the standard 32-unit Blockbench player height. Figura `Head` and `Body` groups use the standard `(0, 24, 0)` pivot; the writer also has standard arm/leg pivot coordinates ready for future per-limb groups. The exact Fortnite skeleton-to-player pose still needs in-game validation.
 6. **No Nanite geometry reconstruction.** The exporter uses the normal non-Nanite LOD path. It does not reconstruct Nanite's virtualized geometry representation.
 
