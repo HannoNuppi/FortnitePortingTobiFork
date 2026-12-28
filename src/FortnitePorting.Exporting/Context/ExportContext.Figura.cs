@@ -117,7 +117,7 @@ public partial class ExportContext
                     ? selectedUvSet
                     : 0;
 
-            var meshPart = FiguraMeshConverter.Convert(
+            var meshParts = FiguraMeshConverter.Convert(
                 dto,
                 descriptor.DisplayName,
                 descriptor.PartType,
@@ -131,7 +131,7 @@ public partial class ExportContext
                         normalizedUv.Y * texture.Height);
                 });
 
-            outputParts.Add(meshPart);
+            outputParts.AddRange(meshParts);
         }
 
         var blockbenchModel = FiguraAvatarWriter.BuildBlockbenchModel(
@@ -143,8 +143,7 @@ public partial class ExportContext
             outputPath,
             avatarName: outfit.Name,
             blockbenchModel: blockbenchModel,
-            textures: textureCollection.Textures,
-            parts: outputParts);
+            textures: textureCollection.Textures);
     }
 
     private ExportOptions CreateFiguraExportOptions()
