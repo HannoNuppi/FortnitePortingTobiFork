@@ -184,7 +184,8 @@ public static class FiguraAvatarWriter
         string avatarName,
         ReadOnlySpan<byte> blockbenchModel,
         IReadOnlyList<TextureAsset> textures,
-        ReadOnlySpan<byte> iconPng = default)
+        ReadOnlySpan<byte> iconPng = default,
+        byte[]? diagnosticsJson = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(avatarName);
@@ -202,7 +203,8 @@ public static class FiguraAvatarWriter
         if (icon.Length > 0)
             ValidatePng(icon, null, null);
 
-        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + AvatarScript.LongLength;
+        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + AvatarScript.LongLength +
+                                 (diagnosticsJson?.LongLength ?? 0L);
         foreach (var texture in textures)
         {
             ValidateTexture(texture);
@@ -233,6 +235,12 @@ public static class FiguraAvatarWriter
                 WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);
                 WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel, CompressionLevel.Optimal);
                 WriteEntry(archive, "script.lua", AvatarScript, CompressionLevel.Optimal);
+
+                if (diagnosticsJson is { Length: > 0 })
+                {
+                    using var diagnosticDocument = JsonDocument.Parse(diagnosticsJson);
+                    WriteEntry(archive, "diagnostics/fortnite-rig.json", diagnosticsJson, CompressionLevel.Optimal);
+                }
 
                 foreach (var texture in textures)
                     WriteFileEntry(archive, texture.EntryPath, texture.FilePath);
