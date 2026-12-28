@@ -25,7 +25,7 @@ The target build is Figura `0.1.6+1.21.1` for NeoForge. Figura accepts Blockbenc
 
 ### Geometry and texture quality
 
-- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. The current in-game calibration applies a quarter-turn correction to the Fortnite mesh's local X/Y basis while keeping Z vertical. It does not decimate or weld the mesh.
+- `FiguraMeshConverter` reads the first non-Nanite skeletal-mesh LOD, normally LOD0, and preserves every vertex and triangle supplied by that LOD. It maps the Fortnite local axes into Blockbench coordinates, keeps Y vertical, and applies a 180° turn around the vertical axis. It does not decimate or weld the mesh.
 - `FiguraTextureCollectionBuilder` retains the full decoded width and height of each diffuse, normal, specular-mask, and emissive texture. Each material's texture set is emitted as a lossless PNG family: the base texture and `_n`, `_s`, `_e` channels where present. Secondary maps keep their own pixel dimensions while sharing the diffuse map's UV reference dimensions.
 - Texture bitmaps are encoded to temporary files as they are collected, then streamed into the ZIP. This reduces peak memory use compared with keeping the entire texture set as decoded bitmaps.
 - ZIP output has a 1 GiB uncompressed-payload limit. It is intended for local use; no cloud-upload cap is applied by this exporter.
@@ -56,8 +56,8 @@ The exporter now preserves the selected LOD's geometry and the decoded pixel dim
 
 Current limitations:
 
-1. **No Fortnite skinning or live bone deformation.** The mesh is exported in its decoded reference pose as static geometry. Broad Figura parent groups such as `Head` and `Body` do not reproduce the original per-bone skinning.
-2. **No emotes or skeletal animations.** Animation montages, curves, notifies, and timing are not converted.
+1. **Approximate Minecraft player skinning (first pass).** The exporter reads the Fortnite reference skeleton and per-vertex bone influences, then emits a Figura Lua script that deforms mesh vertices each render frame using the Minecraft head, body, arms, and legs. Influences are aggregated into these six main anchors. This removes the rigid A-pose for ordinary player movement, but it does not reproduce the full Fortnite skeleton: elbow, knee, finger, facial, and other secondary-joint motion is not retained. The geometry is updated in Lua each frame, so very high-poly outfits may have a noticeable performance cost.
+2. **No imported Fortnite emotes or animation clips yet.** The current runtime deformation follows Minecraft's player pose; Unreal animation sequences, montages, curves, notifies, and timing are not converted.
 3. **No edit styles yet.** The exporter resolves the base character parts and material overrides. ItemVariant/style selection and mesh replacement styles require another pass.
 4. **Approximate material and mesh shading.** Diffuse, normal, specular-mask, and emissive textures are exported where CUE4Parse can resolve them. Roughness, metallic, opacity logic, layered Unreal shader operations, and Fortnite's original material graph are not reproduced. The Blockbench mesh format used here does not carry Fortnite's original per-vertex normals; Figura calculates normals from the triangles and can smooth them, so the result cannot reproduce Unreal's exact shading.
 5. **Player reference calibration.** Unreal centimeters now map 180 cm to the standard 32-unit Blockbench player height. Figura `Head` and `Body` groups use the standard `(0, 24, 0)` pivot; the writer also has standard arm/leg pivot coordinates ready for future per-limb groups. The exact Fortnite skeleton-to-player pose still needs in-game validation.
@@ -73,7 +73,7 @@ CPM is useful as a secondary, more cube-oriented export. It is not the recommend
 
 ## Validation status
 
-GitHub Actions Run #19 successfully compiled the external-texture and streaming implementation. The generated avatar has also been confirmed to load in Figura. The in-game report identified a quarter-turn orientation mismatch, UV orientation problems, and incomplete material channels. This revision adjusts the model basis, disables the previous V flip, and exports normal/specular/emissive channels when available. It still requires in-game verification and does not add skeletal skinning. A successful C# build does not prove that every outfit is correctly aligned or textured.
+GitHub Actions Run #19 successfully compiled the external-texture and streaming implementation. The generated avatar has also been confirmed to load in Figura. The in-game report identified a facing-direction mismatch, UV orientation problems, and incomplete material channels. The latest revisions apply a 180° turn, disable the previous V flip, export normal/specular/emissive channels where available, and add a first-pass Lua skinning retargeter from Fortnite bone weights to the six Minecraft player joints. In-game verification is still required; Fortnite animation clips and secondary joints are not imported. A successful C# build does not prove that every outfit is correctly aligned or textured.
 
 ## Validation checklist
 
