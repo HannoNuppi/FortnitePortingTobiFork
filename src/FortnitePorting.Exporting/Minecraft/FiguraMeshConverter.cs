@@ -29,7 +29,8 @@ public static class FiguraMeshConverter
         Func<int, Vector2, Vector2>? remapUv = null,
         float unrealCentimetersToBlockbenchPixels = 32f / 180f,
         bool flipV = false,
-        bool reverseWinding = true)
+        bool reverseWinding = true,
+        bool rotate180Degrees = true)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -48,14 +49,22 @@ public static class FiguraMeshConverter
         var vertices = new List<Vector3>(lod.Vertices.Length);
         foreach (var vertex in lod.Vertices)
         {
-            // Fortnite's character mesh local basis is quarter-turned relative to
-            // the standard Unreal world basis used by the earlier converter.
-            // Map the mesh X/Y axes into Blockbench X/Z and keep Z vertical.
-            // 180 Unreal centimeters map to the standard 32-unit player model height.
+            // Convert the Fortnite local axes into Blockbench coordinates, with Y up.
             var position = new Vector3(
                 (float)vertex.Position.X,
                 (float)vertex.Position.Z,
-                (float)vertex.Position.Y) * unrealCentimetersToBlockbenchPixels;
+                (float)vertex.Position.Y);
+
+            // Turn the full avatar around its vertical axis without changing its
+            // UVs, winding, scale, or relative bone/vertex positions.
+            if (rotate180Degrees)
+            {
+                position.X = -position.X;
+                position.Z = -position.Z;
+            }
+
+            // 180 Unreal centimeters map to the standard 32-unit player model height.
+            position *= unrealCentimetersToBlockbenchPixels;
 
             if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
                 throw new InvalidOperationException($"Skeletal mesh '{source.Name}' contains a non-finite vertex.");
