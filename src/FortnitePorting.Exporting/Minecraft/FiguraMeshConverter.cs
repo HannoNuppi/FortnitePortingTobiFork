@@ -523,10 +523,10 @@ public static class FiguraMeshConverter
     private static Vector3 ParentTypeOrigin(string parentType) => parentType switch
     {
         "Head" or "Body" => new Vector3(0f, 24f, 0f),
-        "RightArm" => new Vector3(-5f, 22f, 0f),
-        "LeftArm" => new Vector3(5f, 22f, 0f),
-        "RightLeg" => new Vector3(-1.9f, 12f, 0f),
-        "LeftLeg" => new Vector3(1.9f, 12f, 0f),
+        "RightArm" => new Vector3(5f, 22f, 0f),
+        "LeftArm" => new Vector3(-5f, 22f, 0f),
+        "RightLeg" => new Vector3(1.9f, 12f, 0f),
+        "LeftLeg" => new Vector3(-1.9f, 12f, 0f),
         _ => Vector3.Zero
     };
 
