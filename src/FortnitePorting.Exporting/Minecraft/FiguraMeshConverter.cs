@@ -48,12 +48,6 @@ public static class FiguraMeshConverter
         var bones = source.Bones;
         var boneAnchorIndices = BuildBoneAnchorMap(bones);
         var componentTransforms = BuildBoneComponentTransforms(bones);
-        var inverseBindScales = BuildAnchorInverseBindScales(bones, boneAnchorIndices, componentTransforms);
-        var targetAxisRotations = BuildAnchorTargetAxisRotations(
-            bones, boneAnchorIndices, componentTransforms, rotate180Degrees);
-        var targetVerticalScales = BuildAnchorTargetVerticalScales(
-            bones, boneAnchorIndices, componentTransforms,
-            unrealCentimetersToBlockbenchPixels, rotate180Degrees);
         var selectedBones = bones.Length == 0
             ? Enumerable.Repeat(-1, AnchorCount).ToArray()
             : Enumerable.Range(0, AnchorCount)
@@ -139,24 +133,12 @@ public static class FiguraMeshConverter
         {
             var selected = selectedBones[anchor];
             var hasSelectedBone = selected >= 0 && selected < componentTransforms.Length;
-            var component = hasSelectedBone ? componentTransforms[selected] : FTransform.Identity;
-            var sourcePivot = hasSelectedBone
-                ? ConvertPosition(component.Translation, unrealCentimetersToBlockbenchPixels, rotate180Degrees)
-                : Vector3.Zero;
-            var targetPivot = BuildAnchorTargetPivots()[anchor];
-
             return new
             {
                 parentType = ParentTypeForAnchor(anchor),
                 selectedBoneIndex = selected,
                 selectedBoneName = hasSelectedBone ? bones[selected].Name : null,
                 selectedBoneParentIndex = hasSelectedBone ? bones[selected].ParentIndex : -1,
-                sourcePivot = ToArray(sourcePivot),
-                targetPivot = ToArray(targetPivot),
-                convertedComponentRotation = ToArray(ConvertRotation(component.Rotation, rotate180Degrees)),
-                targetAxisRotation = ToArray(targetAxisRotations[anchor]),
-                inverseBindScale = ToArray(inverseBindScales[anchor]),
-                targetVerticalScale = targetVerticalScales[anchor],
                 dominantVertexCount = dominantVertexCounts[anchor],
                 accumulatedVertexWeight = accumulatedWeights[anchor],
                 dominantTriangleCount = dominantTriangleCounts[anchor]
@@ -165,14 +147,15 @@ public static class FiguraMeshConverter
 
         return new
         {
-            schemaVersion = 1,
+            schemaVersion = 2,
+            skinningMode = "runtime-weighted-six-joint",
+            geometryBasis = "Run32 (X, Z, Y)",
+            preRetargeted = false,
             meshName = source.Name,
             boneCount = bones.Length,
             vertexCount = lod?.Vertices.Length ?? 0,
             sectionCount = lod?.Sections.Length ?? 0,
-            scale = unrealCentimetersToBlockbenchPixels,
-            targetCrossSectionScale = TargetCrossSectionScale,
-            rotate180Degrees,
+            unrealCentimetersToBlockbenchPixels,
             anchors = anchorDiagnostics,
             bones = boneDiagnostics
         };
