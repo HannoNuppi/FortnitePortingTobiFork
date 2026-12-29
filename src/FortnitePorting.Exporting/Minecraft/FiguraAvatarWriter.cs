@@ -347,236 +347,278 @@ public static class FiguraAvatarWriter
                      .Replace("\r", "\\r", StringComparison.Ordinal)
                      .Replace("\n", "\\n", StringComparison.Ordinal) + "\"";
 
-    private const string RuntimeSkinningLua = """
-local function decode64(source)
-    local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    local lookup = {}
-    for i = 1, #alphabet do
-        lookup[string.byte(alphabet, i)] = i - 1
+    private const string RuntimeSkinningLua = """    local function decode64(source)
+        local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+        local lookup = {}
+        for i = 1, #alphabet do
+            lookup[string.byte(alphabet, i)] = i - 1
+        end
+
+        local output = {}
+        local index = 1
+        while index <= #source do
+            local c1 = lookup[string.byte(source, index)] or 0
+            local c2 = lookup[string.byte(source, index + 1)] or 0
+            local c3Byte = string.byte(source, index + 2)
+            local c4Byte = string.byte(source, index + 3)
+            local c3 = (c3Byte ~= nil and c3Byte ~= 61) and (lookup[c3Byte] or 0) or 0
+            local c4 = (c4Byte ~= nil and c4Byte ~= 61) and (lookup[c4Byte] or 0) or 0
+
+            local packed = c1 * 262144 + c2 * 4096 + c3 * 64 + c4
+            output[#output + 1] = math.floor(packed / 65536) % 256
+            if c3Byte ~= nil and c3Byte ~= 61 then
+                output[#output + 1] = math.floor(packed / 256) % 256
+            end
+            if c4Byte ~= nil and c4Byte ~= 61 then
+                output[#output + 1] = packed % 256
+            end
+            index = index + 4
+        end
+        return output
     end
 
-    local output = {}
-    local index = 1
-    while index <= #source do
-        local c1 = lookup[string.byte(source, index)] or 0
-        local c2 = lookup[string.byte(source, index + 1)] or 0
-        local c3Byte = string.byte(source, index + 2)
-        local c4Byte = string.byte(source, index + 3)
-        local c3 = c3Byte == 61 and 0 or (lookup[c3Byte] or 0)
-        local c4 = c4Byte == 61 and 0 or (lookup[c4Byte] or 0)
-
-        local packed = c1 * 262144 + c2 * 4096 + c3 * 64 + c4
-        output[#output + 1] = math.floor(packed / 65536) % 256
-        if c3Byte ~= nil and c3Byte ~= 61 then
-            output[#output + 1] = math.floor(packed / 256) % 256
-        end
-        if c4Byte ~= nil and c4Byte ~= 61 then
-            output[#output + 1] = packed % 256
-        end
-        index = index + 4
-    end
-    return output
-end
-
-local function readU32LE(bytes, index)
-    return bytes[index] +
-        bytes[index + 1] * 256 +
-        bytes[index + 2] * 65536 +
-        bytes[index + 3] * 16777216
-end
-
-local function initializeSkinning()
-    local anchors = {}
-    local bindMatrices = {}
-    local bindInverseMatrices = {}
-
-    for index, name in ipairs(PARENT_TYPES) do
-        local part = models[name]
-        if part == nil then
-            error("Fortnite Figura runtime skinning: missing Figura group '" .. name .. "'")
-        end
-
-        anchors[index] = part
-        bindMatrices[index] = part:getPositionMatrix():copy()
-        bindInverseMatrices[index] = bindMatrices[index]:copy()
-        bindInverseMatrices[index]:invert()
+    local function readU32LE(bytes, index)
+        return bytes[index] +
+            bytes[index + 1] * 256 +
+            bytes[index + 2] * 65536 +
+            bytes[index + 3] * 16777216
     end
 
-    local skinRootBindMatrix = skinRoot:partToWorldMatrix():copy()
-    local meshes = {}
-
-    for _, record in ipairs(SKIN_DATA) do
-        local part = skinRoot[record.name]
-        if part == nil then
-            error("Fortnite Figura runtime skinning: missing mesh '" .. record.name .. "' under Body")
+    local function initializeSkinning()
+        local skinRoot = models.SkinMesh
+        if skinRoot == nil then
+            error("Fortnite Figura runtime skinning: missing SkinMesh root group")
         end
 
-        local allVertices = part:getAllVertices()
-        local weightBytes = decode64(record.weights)
-        if #weightBytes % 6 ~= 0 then
-            error("Fortnite Figura runtime skinning: malformed joint weights for '" .. record.name .. "'")
+        local anchors = {}
+        local bindInverseMatrices = {}
+
+        -- These groups are empty drivers. Their group origins match Figura's
+        -- native Head/Body/Arm/Leg pivots, so their saved world matrices are the
+        -- bind transforms used to convert the original mesh into joint-local space.
+        for index, name in ipairs(PARENT_TYPES) do
+            local part = models[name]
+            if part == nil then
+                error("Fortnite Figura runtime skinning: missing Figura driver '" .. name .. "'")
+            end
+
+            anchors[index] = part
+            local bindMatrix = part:partToWorldMatrix():copy()
+            bindInverseMatrices[index] = bindMatrix:copy()
+            bindInverseMatrices[index]:invert()
         end
 
-        local weights = {}
-        local vertexCount = #weightBytes / 6
-        for vertexIndex = 1, vertexCount do
-            local offset = (vertexIndex - 1) * 6
-            local row = {}
-            for anchorIndex = 1, 6 do
-                row[anchorIndex] = weightBytes[offset + anchorIndex] / 255
-            end
-            weights[vertexIndex] = row
-        end
+        local skinRootBindMatrix = skinRoot:partToWorldMatrix():copy()
+        local meshes = {}
 
-        local basePositions = {}
-        local vertexRefs = {}
-        local textureLists = {}
-
-        for textureName, encodedIndices in pairs(record.corners) do
-            local vertices = allVertices[textureName]
-            if vertices == nil then
-                error("Fortnite Figura runtime skinning: missing texture vertex list '" .. textureName .. "'")
+        for _, record in ipairs(SKIN_DATA) do
+            local part = skinRoot[record.name]
+            if part == nil then
+                error("Fortnite Figura runtime skinning: missing mesh '" .. record.name .. "' under SkinMesh")
             end
 
-            local indexBytes = decode64(encodedIndices)
-            if #indexBytes ~= #vertices * 4 then
-                error("Fortnite Figura runtime skinning: vertex/weight order mismatch for '" .. record.name .. "'")
+            local allVertices = part:getAllVertices()
+            local weightBytes = decode64(record.weights)
+            if #weightBytes % 6 ~= 0 then
+                error("Fortnite Figura runtime skinning: malformed joint weights for '" .. record.name .. "'")
             end
 
-            textureLists[textureName] = vertices
-            for cornerIndex = 1, #vertices do
-                local sourceIndex = readU32LE(indexBytes, (cornerIndex - 1) * 4 + 1) + 1
-                if sourceIndex > vertexCount then
-                    error("Fortnite Figura runtime skinning: source vertex index is out of range")
+            local weights = {}
+            local vertexCount = #weightBytes / 6
+            for vertexIndex = 1, vertexCount do
+                local offset = (vertexIndex - 1) * 6
+                local row = {}
+                for anchorIndex = 1, 6 do
+                    row[anchorIndex] = weightBytes[offset + anchorIndex] / 255
+                end
+                weights[vertexIndex] = row
+            end
+
+            local basePositions = {}
+            local vertexRefs = {}
+            local textureLists = {}
+            local textureSourceIndices = {}
+
+            for textureName, encodedIndices in pairs(record.corners) do
+                local vertices = allVertices[textureName]
+                if vertices == nil then
+                    error("Fortnite Figura runtime skinning: missing texture vertex list '" .. textureName .. "'")
                 end
 
-                if basePositions[sourceIndex] == nil then
-                    local position = vertices[cornerIndex]:getPos()
-                    basePositions[sourceIndex] = {position.x, position.y, position.z}
+                local indexBytes = decode64(encodedIndices)
+                if #indexBytes ~= #vertices * 4 then
+                    error("Fortnite Figura runtime skinning: vertex/weight order mismatch for '" .. record.name .. "'")
                 end
 
-                local references = vertexRefs[sourceIndex]
-                if references == nil then
-                    references = {}
-                    vertexRefs[sourceIndex] = references
+                textureLists[textureName] = vertices
+                local sourceIndices = {}
+                textureSourceIndices[textureName] = sourceIndices
+
+                for cornerIndex = 1, #vertices do
+                    local sourceIndex = readU32LE(indexBytes, (cornerIndex - 1) * 4 + 1) + 1
+                    if sourceIndex > vertexCount then
+                        error("Fortnite Figura runtime skinning: source vertex index is out of range")
+                    end
+                    sourceIndices[cornerIndex] = sourceIndex
+
+                    if basePositions[sourceIndex] == nil then
+                        local position = vertices[cornerIndex]:getPos()
+                        basePositions[sourceIndex] = {position.x, position.y, position.z}
+                    end
+
+                    local references = vertexRefs[sourceIndex]
+                    if references == nil then
+                        references = {}
+                        vertexRefs[sourceIndex] = references
+                    end
+                    references[#references + 1] = vertices[cornerIndex]
                 end
-                references[#references + 1] = vertices[cornerIndex]
             end
+
+            -- Cache each source vertex in every influenced driver's local bind frame.
+            -- No bind-matrix inversion or bind-position conversion is done per frame.
+            local vertexInfluences = {}
+            for sourceIndex, basePosition in pairs(basePositions) do
+                local originalWorld = skinRootBindMatrix:apply(
+                    basePosition[1], basePosition[2], basePosition[3])
+                local row = weights[sourceIndex]
+                local influences = {}
+
+                for anchorIndex = 1, 6 do
+                    local weight = row[anchorIndex]
+                    if weight > 0 then
+                        local localPosition = bindInverseMatrices[anchorIndex]:apply(
+                            originalWorld.x, originalWorld.y, originalWorld.z)
+                        influences[#influences + 1] = {
+                            anchorIndex,
+                            weight,
+                            localPosition.x,
+                            localPosition.y,
+                            localPosition.z
+                        }
+                    end
+                end
+
+                vertexInfluences[sourceIndex] = influences
+            end
+
+            meshes[#meshes + 1] = {
+                name = record.name,
+                basePositions = basePositions,
+                vertexInfluences = vertexInfluences,
+                vertexRefs = vertexRefs,
+                textureLists = textureLists,
+                textureSourceIndices = textureSourceIndices
+            }
         end
 
-        meshes[#meshes + 1] = {
-            name = record.name,
-            weights = weights,
-            basePositions = basePositions,
-            vertexRefs = vertexRefs,
-            textureLists = textureLists
-        }
+        return anchors, skinRoot, meshes
     end
 
-    return anchors, bindMatrices, bindInverseMatrices, bodyBindMatrix, meshes
-end
+    local initialized = false
+    local anchors
+    local skinRoot
+    local meshes
 
-local initialized = false
-local anchors
-local bindMatrices
-local bindInverseMatrices
-local bodyBindMatrix
-local meshes
+    local function updateSkinnedMeshes()
+        -- This callback runs in SkinMesh:midRender, after the six driver parts
+        -- have recalculated and saved their current matrices, but before SkinMesh
+        -- submits its own mesh vertices.
+        if not initialized then
+            anchors, skinRoot, meshes = initializeSkinning()
+            initialized = true
+        end
 
-local function updateSkinnedMeshes()
-    if not initialized then
-        anchors, bindMatrices, bindInverseMatrices, bodyBindMatrix, meshes = initializeSkinning()
-        initialized = true
-        return
-    end
+        local currentMatrices = {}
+        for index = 1, 6 do
+            currentMatrices[index] = anchors[index]:partToWorldMatrix()
+        end
 
-    local currentMatrices = {}
-    for index = 1, 6 do
-        currentMatrices[index] = anchors[index]:getPositionMatrix()
-    end
+        local skinRootInverse = skinRoot:partToWorldMatrix():copy()
+        skinRootInverse:invert()
 
-    local bodyMatrix = anchors[1]:getPositionMatrix()
-    local bodyInverse = bodyMatrix:copy()
-    bodyInverse:invert()
+        for _, mesh in ipairs(meshes) do
+            local deformed = {}
 
-    for _, mesh in ipairs(meshes) do
-        local deformed = {}
+            for sourceIndex, influences in pairs(mesh.vertexInfluences) do
+                local resultX, resultY, resultZ = 0, 0, 0
+                local totalWeight = 0
 
-        for sourceIndex, basePosition in pairs(mesh.basePositions) do
-            local originalWorld = skinRootBindMatrix:apply(
-                basePosition[1], basePosition[2], basePosition[3])
-
-            local weights = mesh.weights[sourceIndex]
-            local resultX, resultY, resultZ = 0, 0, 0
-            local totalWeight = 0
-
-            for anchorIndex = 1, 6 do
-                local weight = weights[anchorIndex]
-                if weight > 0 then
-                    local localPosition = bindInverseMatrices[anchorIndex]:apply(
-                        originalWorld.x, originalWorld.y, originalWorld.z)
-                    local worldPosition = currentMatrices[anchorIndex]:apply(
-                        localPosition.x, localPosition.y, localPosition.z)
+                for _, influence in ipairs(influences) do
+                    local worldPosition = currentMatrices[influence[1]]:apply(
+                        influence[3], influence[4], influence[5])
+                    local weight = influence[2]
 
                     resultX = resultX + worldPosition.x * weight
                     resultY = resultY + worldPosition.y * weight
                     resultZ = resultZ + worldPosition.z * weight
                     totalWeight = totalWeight + weight
                 end
-            end
 
-            if totalWeight <= 0 then
-                resultX, resultY, resultZ = originalWorld.x, originalWorld.y, originalWorld.z
-            elseif math.abs(totalWeight - 1) > 0.0001 then
-                resultX, resultY, resultZ =
-                    resultX / totalWeight, resultY / totalWeight, resultZ / totalWeight
-            end
-
-            local rootLocal = skinRootInverse:apply(resultX, resultY, resultZ)
-            deformed[sourceIndex] = {rootLocal.x, rootLocal.y, rootLocal.z}
-        end
-
-        for sourceIndex, references in pairs(mesh.vertexRefs) do
-            local position = deformed[sourceIndex]
-            for _, vertex in ipairs(references) do
-                vertex:setPos(position[1], position[2], position[3])
-            end
-        end
-
-        -- Figura expands each triangle to four vertices (the last corner is
-        -- duplicated). Recompute flat triangle normals after the weighted deformation.
-        for _, vertices in pairs(mesh.textureLists) do
-            for first = 1, #vertices, 4 do
-                local a = vertices[first]:getPos()
-                local b = vertices[first + 1]:getPos()
-                local c = vertices[first + 2]:getPos()
-
-                local abx, aby, abz = b.x - a.x, b.y - a.y, b.z - a.z
-                local acx, acy, acz = c.x - a.x, c.y - a.y, c.z - a.z
-                local nx = aby * acz - abz * acy
-                local ny = abz * acx - abx * acz
-                local nz = abx * acy - aby * acx
-                local length = math.sqrt(nx * nx + ny * ny + nz * nz)
-
-                if length > 0.000001 then
-                    nx, ny, nz = nx / length, ny / length, nz / length
-                else
-                    nx, ny, nz = 0, 1, 0
+                if totalWeight <= 0 then
+                    local basePosition = mesh.basePositions[sourceIndex]
+                    local originalWorld = skinRoot:partToWorldMatrix():apply(
+                        basePosition[1], basePosition[2], basePosition[3])
+                    resultX, resultY, resultZ = originalWorld.x, originalWorld.y, originalWorld.z
+                elseif math.abs(totalWeight - 1) > 0.0001 then
+                    resultX, resultY, resultZ =
+                        resultX / totalWeight, resultY / totalWeight, resultZ / totalWeight
                 end
 
-                vertices[first]:setNormal(nx, ny, nz)
-                vertices[first + 1]:setNormal(nx, ny, nz)
-                vertices[first + 2]:setNormal(nx, ny, nz)
-                vertices[first + 3]:setNormal(nx, ny, nz)
+                local rootLocal = skinRootInverse:apply(resultX, resultY, resultZ)
+                deformed[sourceIndex] = {rootLocal.x, rootLocal.y, rootLocal.z}
+            end
+
+            for sourceIndex, references in pairs(mesh.vertexRefs) do
+                local position = deformed[sourceIndex]
+                for _, vertex in ipairs(references) do
+                    vertex:setPos(position[1], position[2], position[3])
+                end
+            end
+
+            -- Accumulate normals across source vertices that share the same index,
+            -- including material seams. Figura stores four mutable vertices per triangle.
+            local normalSums = {}
+            for textureName, vertices in pairs(mesh.textureLists) do
+                local sourceIndices = mesh.textureSourceIndices[textureName]
+                for first = 1, #vertices, 4 do
+                    local a = deformed[sourceIndices[first]]
+                    local b = deformed[sourceIndices[first + 1]]
+                    local c = deformed[sourceIndices[first + 2]]
+
+                    local abx, aby, abz = b[1] - a[1], b[2] - a[2], b[3] - a[3]
+                    local acx, acy, acz = c[1] - a[1], c[2] - a[2], c[3] - a[3]
+                    local nx = aby * acz - abz * acy
+                    local ny = abz * acx - abx * acz
+                    local nz = abx * acy - aby * acx
+
+                    for corner = 0, 2 do
+                        local sourceIndex = sourceIndices[first + corner]
+                        local sum = normalSums[sourceIndex]
+                        if sum == nil then
+                            sum = {0, 0, 0}
+                            normalSums[sourceIndex] = sum
+                        end
+                        sum[1], sum[2], sum[3] = sum[1] + nx, sum[2] + ny, sum[3] + nz
+                    end
+                end
+            end
+
+            for sourceIndex, references in pairs(mesh.vertexRefs) do
+                local normal = normalSums[sourceIndex] or {0, 1, 0}
+                local length = math.sqrt(normal[1] * normal[1] + normal[2] * normal[2] + normal[3] * normal[3])
+                local nx, ny, nz = 0, 1, 0
+                if length > 0.000001 then
+                    nx, ny, nz = normal[1] / length, normal[2] / length, normal[3] / length
+                end
+                for _, vertex in ipairs(references) do
+                    vertex:setNormal(nx, ny, nz)
+                end
             end
         end
     end
-end
 
--- The SkinMesh group is ordered after all six empty player-joint driver groups.
--- Its mid-render callback runs after those parts have calculated their current matrices
--- and before its own vertices are submitted to Figura's renderer.
-models.SkinMesh:setMidRender(updateSkinnedMeshes)
+    models.SkinMesh:setMidRender(updateSkinnedMeshes)
 """;
 
 
