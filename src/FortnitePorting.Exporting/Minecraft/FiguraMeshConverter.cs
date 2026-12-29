@@ -173,9 +173,11 @@ public static class FiguraMeshConverter
 
     private static Quaternion ConvertRotation(FQuat rotation, bool rotate180Degrees)
     {
+        // Unreal's source basis is X/Y/Z with Z up. Convert into Figura's
+        // X/Y/Z basis with Y up, then apply the requested 180-degree yaw.
         var converted = new Quaternion(
-            rotate180Degrees ? -rotation.Z : rotation.Z,
-            rotation.X,
+            rotate180Degrees ? -rotation.X : rotation.X,
+            rotation.Z,
             rotate180Degrees ? -rotation.Y : rotation.Y,
             rotation.W);
 
@@ -655,11 +657,9 @@ public static class FiguraMeshConverter
 
     private static Vector3 ConvertPosition(FVector position, float scale, bool rotate180Degrees)
     {
-        // The uploaded in-game avatar bounds show that Fortnite's mesh-local X axis
-        // is the character's vertical axis for this asset family. Map it to Blockbench Y,
-        // move the former vertical axis to the horizontal plane, then apply the requested
-        // 180-degree turn around the new vertical axis.
-        var converted = new Vector3(position.Z, position.X, position.Y);
+        // Unreal uses Z-up coordinates. Figura/Blockbench use Y-up coordinates.
+        // Keep X horizontal, move Unreal Z to Figura Y, and preserve Unreal Y as depth.
+        var converted = new Vector3(position.X, position.Z, position.Y);
         if (rotate180Degrees)
         {
             converted.X = -converted.X;
