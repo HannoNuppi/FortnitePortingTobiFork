@@ -201,6 +201,166 @@ public static class FiguraMeshConverter
     }
 
     /// <summary>
+    /// Exports the untouched Run-32-style assembled mesh and retains six-joint
+    /// weights for Figura's live Lua vertex skinning. Geometry is not pre-retargeted
+    /// or split into separate rigid arm/leg/head meshes.
+    /// </summary>
+    public static FiguraAvatarWriter.MeshPart ConvertRuntimeSkinned(
+        SkeletalMeshDto source,
+        string name,
+        EFortCustomPartType partType,
+        Func<int, int>? textureIndexResolver = null,
+        Func<int, int>? uvSetResolver = null,
+        Func<int, Vector2, Vector2>? remapUv = null,
+        float unrealCentimetersToBlockbenchPixels = 32f / 180f,
+        bool flipV = false,
+        bool reverseWinding = true)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        if (!float.IsFinite(unrealCentimetersToBlockbenchPixels) ||
+            unrealCentimetersToBlockbenchPixels <= 0f)
+            throw new ArgumentOutOfRangeException(nameof(unrealCentimetersToBlockbenchPixels));
+
+        var lod = source.LODs.FirstOrDefault(candidate => !candidate.IsNanite)
+            ?? source.LODs.FirstOrDefault()
+            ?? throw new InvalidOperationException($"Skeletal mesh '{source.Name}' contains no usable LOD.");
+
+        if (lod.Vertices.Length == 0 || lod.Indices.Length == 0)
+            throw new InvalidOperationException($"Skeletal mesh '{source.Name}' has no vertex or index data.");
+
+        var boneAnchorIndices = BuildBoneAnchorMap(source.Bones);
+        var fallbackAnchor = FallbackAnchorForPartType(partType);
+        var vertices = new List<Vector3>(lod.Vertices.Length);
+        var runtimeWeights = new List<float[]>(lod.Vertices.Length);
+
+        foreach (var vertex in lod.Vertices)
+        {
+            // This is the coordinate basis used by the better-assembled Run 32
+            // reference export: Unreal Z becomes Blockbench Y; X and Y keep
+            // their original horizontal/depth ordering.
+            var position = new Vector3(
+                (float)vertex.Position.X,
+                (float)vertex.Position.Z,
+                (float)vertex.Position.Y) * unrealCentimetersToBlockbenchPixels;
+
+            if (!float.IsFinite(position.X) ||
+                !float.IsFinite(position.Y) ||
+                !float.IsFinite(position.Z))
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' contains a non-finite vertex.");
+
+            vertices.Add(position);
+
+            var weights = new float[AnchorCount];
+            foreach (var influence in vertex.Influences)
+            {
+                if (influence.Bone < 0 ||
+                    influence.Bone >= boneAnchorIndices.Length ||
+                    !float.IsFinite(influence.Weight) ||
+                    influence.Weight <= 0f)
+                    continue;
+
+                weights[boneAnchorIndices[influence.Bone]] += influence.Weight;
+            }
+
+            var total = weights.Sum();
+            if (!float.IsFinite(total) || total <= 1e-6f)
+            {
+                weights[fallbackAnchor] = 1f;
+            }
+            else
+            {
+                for (var anchor = 0; anchor < weights.Length; anchor++)
+                    weights[anchor] /= total;
+            }
+
+            runtimeWeights.Add(weights);
+        }
+
+        var faces = new List<FiguraAvatarWriter.MeshFace>();
+        foreach (var section in lod.Sections)
+        {
+            if (section.NumFaces <= 0)
+                continue;
+
+            if (section.FirstIndex < 0 ||
+                section.FirstIndex > lod.Indices.Length ||
+                section.NumFaces > (lod.Indices.Length - section.FirstIndex) / 3)
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' contains an invalid section index range.");
+
+            var textureIndex = textureIndexResolver?.Invoke(section.MaterialIndex) ?? 0;
+            if (textureIndex < 0)
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' resolved material slot {section.MaterialIndex} to an invalid texture index.");
+
+            var uvSet = uvSetResolver?.Invoke(section.MaterialIndex) ?? 0;
+            if (uvSet < 0 || uvSet > lod.ExtraUvs.Length)
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' resolved material slot {section.MaterialIndex} to missing UV set {uvSet}.");
+
+            for (var faceIndex = 0; faceIndex < section.NumFaces; faceIndex++)
+            {
+                var offset = section.FirstIndex + faceIndex * 3;
+                var a = CheckedIndex(lod.Indices[offset], lod.Vertices.Length, source.Name);
+                var b = CheckedIndex(lod.Indices[offset + 1], lod.Vertices.Length, source.Name);
+                var d = CheckedIndex(lod.Indices[offset + 2], lod.Vertices.Length, source.Name);
+
+                var uvA = ConvertRuntimeUv(a, uvSet, section.MaterialIndex);
+                var uvB = ConvertRuntimeUv(b, uvSet, section.MaterialIndex);
+                var uvC = ConvertRuntimeUv(d, uvSet, section.MaterialIndex);
+
+                var indices = reverseWinding ? new[] { a, d, b } : new[] { a, b, d };
+                var uvs = reverseWinding ? new[] { uvA, uvC, uvB } : new[] { uvA, uvB, uvC };
+                faces.Add(new FiguraAvatarWriter.MeshFace(indices, uvs, textureIndex));
+            }
+        }
+
+        if (faces.Count == 0)
+            throw new InvalidOperationException(
+                $"Skeletal mesh '{source.Name}' has no triangles in its selected LOD.");
+
+        return new FiguraAvatarWriter.MeshPart(
+            Name: name,
+            ParentType: "Body",
+            Vertices: vertices,
+            Faces: faces,
+            RuntimeVertexWeights: runtimeWeights);
+
+        Vector2 ConvertRuntimeUv(int vertexIndex, int selectedUvSet, int materialIndex)
+        {
+            var sourceUv = selectedUvSet == 0
+                ? lod.Vertices[vertexIndex].Uv
+                : lod.ExtraUvs[selectedUvSet - 1][vertexIndex];
+
+            if (!float.IsFinite(sourceUv.U) || !float.IsFinite(sourceUv.V))
+                throw new InvalidOperationException(
+                    $"Skeletal mesh '{source.Name}' contains a non-finite UV coordinate.");
+
+            var normalized = new Vector2(
+                sourceUv.U,
+                flipV ? 1f - sourceUv.V : sourceUv.V);
+            var pixel = remapUv is null
+                ? normalized
+                : remapUv(materialIndex, normalized);
+
+            if (!float.IsFinite(pixel.X) || !float.IsFinite(pixel.Y))
+                throw new InvalidOperationException(
+                    $"The UV remapper returned a non-finite coordinate for '{source.Name}'.");
+
+            return pixel;
+        }
+    }
+
+    private static int FallbackAnchorForPartType(EFortCustomPartType partType) => partType switch
+    {
+        EFortCustomPartType.Head or EFortCustomPartType.Face or EFortCustomPartType.Hat => HeadAnchor,
+        _ => BodyAnchor
+    };
+
+    /// <summary>
     /// Converts the DTO into up to six meshes, one for each Minecraft player joint.
     /// The reference pose is baked into the Minecraft neutral pose. Figura then
     /// applies its native Head/Body/Arm/Leg transforms during normal rendering.
