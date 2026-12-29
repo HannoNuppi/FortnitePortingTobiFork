@@ -1,9 +1,11 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Numerics;
+using System.Text;
 using System.Text.Json;
 
 namespace FortnitePorting.Exporting.Minecraft;
@@ -44,7 +46,8 @@ public static class FiguraAvatarWriter
         string Name,
         string ParentType,
         IReadOnlyList<Vector3> Vertices,
-        IReadOnlyList<MeshFace> Faces);
+        IReadOnlyList<MeshFace> Faces,
+        IReadOnlyList<float[]>? RuntimeVertexWeights = null);
 
     /// <summary>
     /// A lossless PNG texture stored as a separate file inside the avatar ZIP.
@@ -111,9 +114,18 @@ public static class FiguraAvatarWriter
         foreach (var part in parts)
             ValidatePart(part, textures.Count);
 
-        var groupedParts = parts
+        var partsByParent = parts
             .GroupBy(part => part.ParentType, StringComparer.Ordinal)
-            .OrderBy(group => ParentTypeOrder(group.Key))
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.Ordinal);
+        var groupedParts = SupportedParentTypes
+            .OrderBy(ParentTypeOrder)
+            .Select(parentType => new
+            {
+                Key = parentType,
+                Parts = partsByParent.TryGetValue(parentType, out var selectedParts)
+                    ? selectedParts
+                    : Array.Empty<MeshPart>()
+            })
             .ToArray();
 
         var elements = new List<object>();
@@ -125,7 +137,7 @@ public static class FiguraAvatarWriter
             var parentUuid = NewUuid();
             var elementIds = new List<string>();
 
-            foreach (var part in parentGroup)
+            foreach (var part in parentGroup.Parts)
             {
                 var elementUuid = NewUuid();
                 elementIds.Add(elementUuid);
@@ -185,7 +197,8 @@ public static class FiguraAvatarWriter
         ReadOnlySpan<byte> blockbenchModel,
         IReadOnlyList<TextureAsset> textures,
         ReadOnlySpan<byte> iconPng = default,
-        byte[]? diagnosticsJson = null)
+        byte[]? diagnosticsJson = null,
+        byte[]? scriptLua = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(outputPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(avatarName);
@@ -203,7 +216,11 @@ public static class FiguraAvatarWriter
         if (icon.Length > 0)
             ValidatePng(icon, null, null);
 
-        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + AvatarScript.LongLength +
+        var scriptPayload = scriptLua is { Length: > 0 } ? scriptLua : AvatarScript;
+        if (scriptPayload.Length > 16 * 1024 * 1024)
+            throw new InvalidDataException("The generated Figura runtime script exceeds the 16 MiB safety limit.");
+
+        long uncompressedBytes = blockbenchModel.Length + icon.LongLength + scriptPayload.LongLength +
                                  (diagnosticsJson?.LongLength ?? 0L);
         foreach (var texture in textures)
         {
@@ -234,7 +251,7 @@ public static class FiguraAvatarWriter
 
                 WriteEntry(archive, "avatar.json", metadata, CompressionLevel.Optimal);
                 WriteEntry(archive, "models/fortnite_outfit.bbmodel", blockbenchModel, CompressionLevel.Optimal);
-                WriteEntry(archive, "script.lua", AvatarScript, CompressionLevel.Optimal);
+                WriteEntry(archive, "script.lua", scriptPayload, CompressionLevel.Optimal);
 
                 if (diagnosticsJson is { Length: > 0 })
                 {
@@ -321,6 +338,29 @@ public static class FiguraAvatarWriter
 
         if (part.Vertices.Count == 0 || part.Faces.Count == 0)
             throw new InvalidDataException($"Mesh part '{part.Name}' contains no geometry.");
+
+        if (part.RuntimeVertexWeights is not null)
+        {
+            if (part.RuntimeVertexWeights.Count != part.Vertices.Count)
+                throw new InvalidDataException(
+                    $"Mesh part '{part.Name}' has a runtime weight count that does not match its vertices.");
+
+            foreach (var row in part.RuntimeVertexWeights)
+            {
+                if (row is null || row.Length != 6 ||
+                    row.Any(weight => !float.IsFinite(weight) || weight < 0f))
+                    throw new InvalidDataException(
+                        $"Mesh part '{part.Name}' contains invalid six-joint runtime weights.");
+
+                if (MathF.Abs(row.Sum() - 1f) > 0.001f)
+                    throw new InvalidDataException(
+                        $"Mesh part '{part.Name}' contains runtime weights that do not sum to one.");
+            }
+
+            if (part.ParentType != "Body")
+                throw new InvalidDataException(
+                    $"Runtime-skinned mesh '{part.Name}' must be parented to Body.");
+        }
 
         foreach (var vertex in part.Vertices)
         {
