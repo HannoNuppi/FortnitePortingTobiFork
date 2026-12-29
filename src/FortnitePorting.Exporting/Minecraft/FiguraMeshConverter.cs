@@ -184,15 +184,13 @@ public static class FiguraMeshConverter
 
     private static Quaternion ConvertRotation(FQuat rotation, bool rotate180Degrees)
     {
-        // Unreal's source basis is X/Y/Z with Z up. Convert into Figura's
-        // X/Y/Z basis with Y up, then apply the requested 180-degree yaw.
-        // Transform a quaternion through the same coordinate basis as ConvertPosition.
-        // For the 180-degree yaw basis (-X, Z, -Y), the reflected-basis
-        // quaternion vector becomes (X, -Z, Y). Without the yaw it is (-X, -Z, -Y).
+        // Unreal uses +X forward, +Y right, +Z up. Figura/Blockbench use
+        // -Z forward, +X right, +Y up. The reflected coordinate basis transforms
+        // quaternion vector components with det(P) * P.
         var converted = new Quaternion(
-            rotate180Degrees ? rotation.X : -rotation.X,
+            rotate180Degrees ? -rotation.Y : rotation.Y,
             -rotation.Z,
-            rotate180Degrees ? rotation.Y : -rotation.Y,
+            rotate180Degrees ? rotation.X : -rotation.X,
             rotation.W);
 
         var lengthSquared = converted.LengthSquared();
@@ -703,7 +701,7 @@ public static class FiguraMeshConverter
         {
             var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
             var sourceScale = componentTransforms[selected].Scale3D;
-            var convertedScale = new Vector3(sourceScale.X, sourceScale.Z, sourceScale.Y);
+            var convertedScale = new Vector3(sourceScale.Y, sourceScale.Z, sourceScale.X);
             inverseScales[anchor] = new Vector3(
                 SafeReciprocal(convertedScale.X),
                 SafeReciprocal(convertedScale.Y),
@@ -764,7 +762,7 @@ public static class FiguraMeshConverter
                     sourceUp,
                     Vector3.UnitY,
                     sourceForward,
-                    Vector3.UnitZ);
+                    -Vector3.UnitZ);
                 continue;
             }
 
@@ -772,9 +770,21 @@ public static class FiguraMeshConverter
             if (child < 0)
                 continue;
 
-            var sourceLongAxis = ConvertDirection(
-                bones[child].Transform.Translation,
-                rotate180Degrees);
+            // Both the child-to-parent direction and the forward vector must be
+            // expressed in the selected bone's local frame. The raw child local
+            // translation is parent-space, so derive the direction from component
+            // pivots and inverse-transform it by the selected bone rotation.
+            var childWorldDelta = componentTransforms[child].Translation -
+                                  componentTransforms[selected].Translation;
+            var convertedChildDelta = ConvertDirection(childWorldDelta, rotate180Degrees);
+            var sourceLongAxis = Vector3.Transform(convertedChildDelta, inverseSourceBoneRotation);
+            var sourceBoneScale = componentTransforms[selected].Scale3D;
+            var convertedSourceBoneScale = new Vector3(
+                sourceBoneScale.Y, sourceBoneScale.Z, sourceBoneScale.X);
+            sourceLongAxis *= new Vector3(
+                SafeReciprocal(convertedSourceBoneScale.X),
+                SafeReciprocal(convertedSourceBoneScale.Y),
+                SafeReciprocal(convertedSourceBoneScale.Z));
 
             if (anchor == BodyAnchor)
             {
@@ -784,7 +794,7 @@ public static class FiguraMeshConverter
                     sourceLongAxis,
                     Vector3.UnitY,
                     sourceForward,
-                    Vector3.UnitZ);
+                    -Vector3.UnitZ);
                 continue;
             }
 
@@ -795,7 +805,7 @@ public static class FiguraMeshConverter
                 sourceLongAxis,
                 -Vector3.UnitY,
                 sourceForward,
-                Vector3.UnitZ);
+                -Vector3.UnitZ);
         }
 
         return rotations;
@@ -906,7 +916,7 @@ public static class FiguraMeshConverter
 
     private static Vector3 ConvertDirection(FVector direction, bool rotate180Degrees)
     {
-        var converted = new Vector3(direction.X, direction.Z, direction.Y);
+        var converted = new Vector3(-direction.Y, direction.Z, direction.X);
         if (rotate180Degrees)
         {
             converted.X = -converted.X;
@@ -1004,9 +1014,9 @@ public static class FiguraMeshConverter
 
     private static Vector3 ConvertPosition(FVector position, float scale, bool rotate180Degrees)
     {
-        // Unreal uses Z-up coordinates. Figura/Blockbench use Y-up coordinates.
-        // Keep X horizontal, move Unreal Z to Figura Y, and preserve Unreal Y as depth.
-        var converted = new Vector3(position.X, position.Z, position.Y);
+        // Unreal: +X forward, +Y right, +Z up.
+        // Figura/Blockbench: -Z forward, +X right, +Y up.
+        var converted = new Vector3(-position.Y, position.Z, position.X);
         if (rotate180Degrees)
         {
             converted.X = -converted.X;
