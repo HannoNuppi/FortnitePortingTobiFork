@@ -52,7 +52,7 @@ public static class FiguraMeshConverter
             bones, boneAnchorIndices, componentTransforms, rotate180Degrees);
         var targetVerticalScales = BuildAnchorTargetVerticalScales(
             bones, boneAnchorIndices, componentTransforms,
-            32f / 180f, rotate180Degrees);
+            unrealCentimetersToBlockbenchPixels, rotate180Degrees);
         var selectedBones = bones.Length == 0
             ? Enumerable.Repeat(-1, AnchorCount).ToArray()
             : Enumerable.Range(0, AnchorCount)
