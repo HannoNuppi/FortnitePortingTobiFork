@@ -651,7 +651,7 @@ public static class FiguraMeshConverter
         var candidates = Enumerable.Range(0, bones.Count)
             .Where(index => bones[index].ParentIndex == parentBoneIndex &&
                             boneAnchorIndices[index] == anchor &&
-                            bones[index].Transform.Translation.LengthSquared() > 1e-4f)
+                            bones[index].Transform.Translation.SizeSquared() > 1e-4f)
             .ToArray();
 
         return candidates
