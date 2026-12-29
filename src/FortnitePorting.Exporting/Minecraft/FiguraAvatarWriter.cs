@@ -34,7 +34,8 @@ public static class FiguraAvatarWriter
         "RightArm",
         "LeftArm",
         "RightLeg",
-        "LeftLeg"
+        "LeftLeg",
+        "SkinMesh"
     };
 
     public sealed record MeshFace(
@@ -403,11 +404,11 @@ local function initializeSkinning()
         bindInverseMatrices[index]:invert()
     end
 
-    local bodyBindMatrix = anchors[1]:partToWorldMatrix():copy()
+    local skinRootBindMatrix = skinRoot:partToWorldMatrix():copy()
     local meshes = {}
 
     for _, record in ipairs(SKIN_DATA) do
-        local part = anchors[1][record.name]
+        local part = skinRoot[record.name]
         if part == nil then
             error("Fortnite Figura runtime skinning: missing mesh '" .. record.name .. "' under Body")
         end
@@ -504,7 +505,7 @@ local function updateSkinnedMeshes()
         local deformed = {}
 
         for sourceIndex, basePosition in pairs(mesh.basePositions) do
-            local originalWorld = bodyBindMatrix:apply(
+            local originalWorld = skinRootBindMatrix:apply(
                 basePosition[1], basePosition[2], basePosition[3])
 
             local weights = mesh.weights[sourceIndex]
@@ -533,8 +534,8 @@ local function updateSkinnedMeshes()
                     resultX / totalWeight, resultY / totalWeight, resultZ / totalWeight
             end
 
-            local bodyLocal = bodyInverse:apply(resultX, resultY, resultZ)
-            deformed[sourceIndex] = {bodyLocal.x, bodyLocal.y, bodyLocal.z}
+            local rootLocal = skinRootInverse:apply(resultX, resultY, resultZ)
+            deformed[sourceIndex] = {rootLocal.x, rootLocal.y, rootLocal.z}
         end
 
         for sourceIndex, references in pairs(mesh.vertexRefs) do
@@ -574,14 +575,10 @@ local function updateSkinnedMeshes()
     end
 end
 
-events.POST_RENDER:register(function()
-    if not initialized then
-        anchors, bodyBindMatrix, meshes = initializeSkinning()
-        initialized = true
-    end
-end)
-
-events.RENDER:register(updateSkinnedMeshes)
+-- The SkinMesh group is ordered after all six empty player-joint driver groups.
+-- Its mid-render callback runs after those parts have calculated their current matrices
+-- and before its own vertices are submitted to Figura's renderer.
+models.SkinMesh:setMidRender(updateSkinnedMeshes)
 """;
 
 
@@ -785,6 +782,11 @@ local function readU32LE(bytes, index)
 end
 
 local function initializeSkinning()
+    local skinRoot = models.SkinMesh
+    if skinRoot == nil then
+        error("Fortnite Figura runtime skinning: missing SkinMesh root group")
+    end
+
     local anchors = {}
     local bindInverseMatrices = {}
 
@@ -903,16 +905,18 @@ local function initializeSkinning()
         }
     end
 
-    return anchors, bodyBindMatrix, meshes
+    return anchors, skinRoot, skinRootBindMatrix, meshes
 end
 
 local initialized = false
 local anchors
-local bodyBindMatrix
+local skinRoot
 local meshes
 
 local function updateSkinnedMeshes()
     if not initialized then
+        anchors, skinRoot, _, meshes = initializeSkinning()
+        initialized = true
         return
     end
 
@@ -921,8 +925,8 @@ local function updateSkinnedMeshes()
         currentMatrices[index] = anchors[index]:partToWorldMatrix()
     end
 
-    local bodyInverse = currentMatrices[1]:copy()
-    bodyInverse:invert()
+    local skinRootInverse = skinRoot:partToWorldMatrix():copy()
+    skinRootInverse:invert()
 
     for _, mesh in ipairs(meshes) do
         local deformed = {}
@@ -944,7 +948,7 @@ local function updateSkinnedMeshes()
 
             if totalWeight <= 0 then
                 local basePosition = mesh.basePositions[sourceIndex]
-                local originalWorld = bodyBindMatrix:apply(
+                local originalWorld = skinRoot:partToWorldMatrix():apply(
                     basePosition[1], basePosition[2], basePosition[3])
                 resultX, resultY, resultZ = originalWorld.x, originalWorld.y, originalWorld.z
             elseif math.abs(totalWeight - 1) > 0.0001 then
@@ -1150,7 +1154,7 @@ events.RENDER:register(updateSkinnedMeshes)
 
         if (!SupportedParentTypes.Contains(part.ParentType))
             throw new InvalidDataException(
-                $"Unsupported Figura parent type '{part.ParentType}'. Use Head, Body, RightArm, LeftArm, RightLeg, or LeftLeg.");
+                $"Unsupported Figura parent type '{part.ParentType}'. Use Head, Body, RightArm, LeftArm, RightLeg, LeftLeg, or SkinMesh.");
 
         if (part.Vertices.Count == 0 || part.Faces.Count == 0)
             throw new InvalidDataException($"Mesh part '{part.Name}' contains no geometry.");
@@ -1173,9 +1177,9 @@ events.RENDER:register(updateSkinnedMeshes)
                         $"Mesh part '{part.Name}' contains runtime weights that do not sum to one.");
             }
 
-            if (part.ParentType != "Body")
+            if (part.ParentType != "SkinMesh")
                 throw new InvalidDataException(
-                    $"Runtime-skinned mesh '{part.Name}' must be parented to Body.");
+                    $"Runtime-skinned mesh '{part.Name}' must be parented to SkinMesh so its mid-render callback runs after the six joint groups.");
         }
 
         foreach (var vertex in part.Vertices)
@@ -1273,6 +1277,7 @@ events.RENDER:register(updateSkinnedMeshes)
         "LeftArm" => 3,
         "RightLeg" => 4,
         "LeftLeg" => 5,
+        "SkinMesh" => 6,
         _ => int.MaxValue
     };
 
