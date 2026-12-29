@@ -21,6 +21,7 @@ public static class FiguraMeshConverter
     private const int LeftArmAnchor = 3;
     private const int RightLegAnchor = 4;
     private const int LeftLegAnchor = 5;
+    private const float TargetCrossSectionScale = 1.08f;
     private const int AnchorCount = 6;
 
     private sealed class AnchorMeshBuilder(string parentType)
@@ -170,6 +171,7 @@ public static class FiguraMeshConverter
             vertexCount = lod?.Vertices.Length ?? 0,
             sectionCount = lod?.Sections.Length ?? 0,
             scale = unrealCentimetersToBlockbenchPixels,
+            targetCrossSectionScale = TargetCrossSectionScale,
             rotate180Degrees,
             anchors = anchorDiagnostics,
             bones = boneDiagnostics
@@ -443,6 +445,8 @@ public static class FiguraMeshConverter
             // Keep the hip joint fixed while fitting the Fortnite shin/boot length
             // to Minecraft's 12-unit leg. Other anchors retain their native scale.
             var targetDelta = targetPosition - targetPivots[anchor];
+            targetDelta.X *= TargetCrossSectionScale;
+            targetDelta.Z *= TargetCrossSectionScale;
             targetDelta.Y *= targetVerticalScales[anchor];
             targetPosition = targetPivots[anchor] + targetDelta;
 
@@ -457,6 +461,8 @@ public static class FiguraMeshConverter
                 sourcePosition - sourcePivots[anchor],
                 inverseBindRotations[anchor]) * inverseBindScales[anchor];
             var fallbackDelta = Vector3.Transform(sourceLocalPosition, targetAxisRotations[anchor]);
+            fallbackDelta.X *= TargetCrossSectionScale;
+            fallbackDelta.Z *= TargetCrossSectionScale;
             fallbackDelta.Y *= targetVerticalScales[anchor];
             result = targetPivots[anchor] + fallbackDelta;
         }
@@ -550,6 +556,16 @@ public static class FiguraMeshConverter
         return result;
     }
 
+    private static bool IsNeckBoneName(string value)
+    {
+        var tokens = value.Split(new[] { '_', '-', '.', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        return tokens.Any(token =>
+            token.Equals("neck", StringComparison.Ordinal) ||
+            (token.StartsWith("neck", StringComparison.Ordinal) &&
+             token.Length > 4 &&
+             token.Skip(4).All(char.IsDigit)));
+    }
+
     private static int ClassifyBoneName(string name)
     {
         var value = name.ToLowerInvariant();
@@ -559,8 +575,12 @@ public static class FiguraMeshConverter
         var right = value.Contains("right", StringComparison.Ordinal) ||
                     tokens.Any(token => token is "r" or "rt");
 
+        // Real neck joints belong with the torso. Token matching avoids
+        // classifying "necklace" accessory bones as head/neck geometry.
+        if (IsNeckBoneName(value))
+            return BodyAnchor;
+
         if (value.Contains("head", StringComparison.Ordinal) ||
-            value.Contains("neck", StringComparison.Ordinal) ||
             value.Contains("face", StringComparison.Ordinal) ||
             value.Contains("facial", StringComparison.Ordinal) ||
             value.Contains("jaw", StringComparison.Ordinal) ||
@@ -728,7 +748,12 @@ public static class FiguraMeshConverter
                 componentTransforms[selected].Rotation,
                 rotate180Degrees);
             var inverseSourceBoneRotation = Quaternion.Inverse(sourceBoneRotation);
-            var sourceForward = Vector3.Transform(Vector3.UnitZ, inverseSourceBoneRotation);
+
+            // Unreal characters face +X. Convert that world-space direction into
+            // the selected Fortnite bone's local reference frame. Converted +Z
+            // is a side-axis here, not the character's forward direction.
+            var sourceWorldForward = ConvertDirection(new FVector(1f, 0f, 0f), rotate180Degrees);
+            var sourceForward = Vector3.Transform(sourceWorldForward, inverseSourceBoneRotation);
 
             if (anchor == HeadAnchor)
             {
@@ -763,19 +788,14 @@ public static class FiguraMeshConverter
                 continue;
             }
 
-            // Minecraft player arms and legs hang along -Y in their neutral pose.
-            var alignment = RotationBetween(sourceLongAxis, -Vector3.UnitY);
-
-            // The source bind frame is mirrored for these two reported parts.
-            // A 180-degree yaw around the target limb axis turns their front back
-            // toward the same direction as the other three limbs.
-            if (anchor is RightArmAnchor or LeftLegAnchor)
-            {
-                var halfTurn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
-                alignment = Quaternion.Normalize(halfTurn * alignment);
-            }
-
-            rotations[anchor] = alignment;
+            // Minecraft player arms and legs hang along -Y. Align the second
+            // axis as well, so the front of all four limbs faces consistently.
+            // This replaces the old side-specific half-turn guesses.
+            rotations[anchor] = AlignJointFrame(
+                sourceLongAxis,
+                -Vector3.UnitY,
+                sourceForward,
+                Vector3.UnitZ);
         }
 
         return rotations;
