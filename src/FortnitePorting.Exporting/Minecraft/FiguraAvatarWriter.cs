@@ -347,7 +347,8 @@ public static class FiguraAvatarWriter
                      .Replace("\r", "\\r", StringComparison.Ordinal)
                      .Replace("\n", "\\n", StringComparison.Ordinal) + "\"";
 
-    private const string RuntimeSkinningLua = """    local function decode64(source)
+    private const string RuntimeSkinningLua = """
+        local function decode64(source)
         local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         local lookup = {}
         for i = 1, #alphabet do
@@ -393,9 +394,10 @@ public static class FiguraAvatarWriter
         local anchors = {}
         local bindInverseMatrices = {}
 
-        -- These groups are empty drivers. Their group origins match Figura's
-        -- native Head/Body/Arm/Leg pivots, so their saved world matrices are the
-        -- bind transforms used to convert the original mesh into joint-local space.
+        -- These groups are empty drivers and all seven groups are direct siblings.
+        -- Their current local matrices therefore share one model-root coordinate frame.
+        -- Read them after each driver has rendered; resetVanillaTransforms leaves the
+        -- just-calculated matrix cached until Figura recalculates it next frame.
         for index, name in ipairs(PARENT_TYPES) do
             local part = models[name]
             if part == nil then
@@ -403,12 +405,12 @@ public static class FiguraAvatarWriter
             end
 
             anchors[index] = part
-            local bindMatrix = part:partToWorldMatrix():copy()
+            local bindMatrix = part:getPositionMatrix():copy()
             bindInverseMatrices[index] = bindMatrix:copy()
             bindInverseMatrices[index]:invert()
         end
 
-        local skinRootBindMatrix = skinRoot:partToWorldMatrix():copy()
+        local skinRootBindMatrix = skinRoot:getPositionMatrix():copy()
         local meshes = {}
 
         for _, record in ipairs(SKIN_DATA) do
@@ -531,10 +533,10 @@ public static class FiguraAvatarWriter
 
         local currentMatrices = {}
         for index = 1, 6 do
-            currentMatrices[index] = anchors[index]:partToWorldMatrix()
+            currentMatrices[index] = anchors[index]:getPositionMatrix()
         end
 
-        local skinRootInverse = skinRoot:partToWorldMatrix():copy()
+        local skinRootInverse = skinRoot:getPositionMatrix():copy()
         skinRootInverse:invert()
 
         for _, mesh in ipairs(meshes) do
@@ -557,7 +559,7 @@ public static class FiguraAvatarWriter
 
                 if totalWeight <= 0 then
                     local basePosition = mesh.basePositions[sourceIndex]
-                    local originalWorld = skinRoot:partToWorldMatrix():apply(
+                    local originalWorld = skinRoot:getPositionMatrix():apply(
                         basePosition[1], basePosition[2], basePosition[3])
                     resultX, resultY, resultZ = originalWorld.x, originalWorld.y, originalWorld.z
                 elseif math.abs(totalWeight - 1) > 0.0001 then
