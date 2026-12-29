@@ -175,10 +175,13 @@ public static class FiguraMeshConverter
     {
         // Unreal's source basis is X/Y/Z with Z up. Convert into Figura's
         // X/Y/Z basis with Y up, then apply the requested 180-degree yaw.
+        // Transform a quaternion through the same coordinate basis as ConvertPosition.
+        // For the 180-degree yaw basis (-X, Z, -Y), the reflected-basis
+        // quaternion vector becomes (X, -Z, Y). Without the yaw it is (-X, -Z, -Y).
         var converted = new Quaternion(
-            rotate180Degrees ? -rotation.X : rotation.X,
-            rotation.Z,
-            rotate180Degrees ? -rotation.Y : rotation.Y,
+            rotate180Degrees ? rotation.X : -rotation.X,
+            -rotation.Z,
+            rotate180Degrees ? rotation.Y : -rotation.Y,
             rotation.W);
 
         var lengthSquared = converted.LengthSquared();
