@@ -324,7 +324,7 @@ public static class FiguraMeshConverter
 
         return new FiguraAvatarWriter.MeshPart(
             Name: name,
-            ParentType: "Body",
+            ParentType: "SkinMesh",
             Vertices: vertices,
             Faces: faces,
             RuntimeVertexWeights: runtimeWeights);
