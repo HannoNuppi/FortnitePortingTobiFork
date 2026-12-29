@@ -402,10 +402,10 @@ public static class FiguraAvatarWriter
     private static float[] ParentTypeOrigin(string parentType) => parentType switch
     {
         "Head" or "Body" => [0f, 24f, 0f],
-        "RightArm" => [5f, 22f, 0f],
-        "LeftArm" => [-5f, 22f, 0f],
-        "RightLeg" => [1.9f, 12f, 0f],
-        "LeftLeg" => [-1.9f, 12f, 0f],
+        "RightArm" => [-5f, 22f, 0f],
+        "LeftArm" => [5f, 22f, 0f],
+        "RightLeg" => [-1.9f, 12f, 0f],
+        "LeftLeg" => [1.9f, 12f, 0f],
         _ => [0f, 0f, 0f]
     };
 
