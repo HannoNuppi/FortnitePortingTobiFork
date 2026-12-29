@@ -736,6 +736,9 @@ public static class FiguraMeshConverter
         var rotations = new Quaternion[AnchorCount];
         Array.Fill(rotations, Quaternion.Identity);
 
+        static float SafeReciprocal(float value) =>
+            float.IsFinite(value) && MathF.Abs(value) > 1e-8f ? 1f / value : 1f;
+
         for (var anchor = 0; anchor < AnchorCount; anchor++)
         {
             var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
@@ -748,15 +751,15 @@ public static class FiguraMeshConverter
             var inverseSourceBoneRotation = Quaternion.Inverse(sourceBoneRotation);
 
             // Unreal characters face +X. Convert that world-space direction into
-            // the selected Fortnite bone's local reference frame. Converted +Z
-            // is a side-axis here, not the character's forward direction.
+            // the selected Fortnite bone's local reference frame. The converted
+            // direction now maps to Figura's -Z forward axis.
             var sourceWorldForward = ConvertDirection(new FVector(1f, 0f, 0f), rotate180Degrees);
             var sourceForward = Vector3.Transform(sourceWorldForward, inverseSourceBoneRotation);
 
             if (anchor == HeadAnchor)
             {
-                // In this Fortnite skeleton, the head bone's local +X axis is
-                // vertical. The old identity target left the head lying sideways.
+                // Determine the head's local up direction from its actual
+                // component rotation instead of assuming a fixed bone-local axis.
                 var sourceUp = Vector3.Transform(Vector3.UnitY, inverseSourceBoneRotation);
                 rotations[anchor] = AlignJointFrame(
                     sourceUp,
