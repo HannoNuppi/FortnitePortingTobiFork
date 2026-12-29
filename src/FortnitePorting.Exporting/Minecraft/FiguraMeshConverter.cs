@@ -202,7 +202,7 @@ public static class FiguraMeshConverter
         Func<int, Vector2, Vector2>? remapUv = null,
         float unrealCentimetersToBlockbenchPixels = 32f / 180f,
         bool flipV = false,
-        bool reverseWinding = false,
+        bool reverseWinding = true,
         bool rotate180Degrees = true)
     {
         ArgumentNullException.ThrowIfNull(source);
