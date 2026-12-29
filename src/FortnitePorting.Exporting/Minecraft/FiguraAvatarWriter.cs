@@ -150,7 +150,9 @@ public static class FiguraAvatarWriter
                 name = parentGroup.Key,
                 uuid = parentUuid,
                 origin = ParentTypeOrigin(parentGroup.Key),
-                rotation = new[] { 0f, 0f, 0f },
+                rotation = parentGroup.Key == "SkinMesh"
+                    ? new[] { 0f, 180f, 0f }
+                    : new[] { 0f, 0f, 0f },
                 shade = true,
                 visibility = true,
                 export = true
