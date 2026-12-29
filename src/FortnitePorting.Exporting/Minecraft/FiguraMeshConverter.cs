@@ -48,7 +48,11 @@ public static class FiguraMeshConverter
         var boneAnchorIndices = BuildBoneAnchorMap(bones);
         var componentTransforms = BuildBoneComponentTransforms(bones);
         var inverseBindScales = BuildAnchorInverseBindScales(bones, boneAnchorIndices, componentTransforms);
-        var targetAxisRotations = BuildAnchorTargetAxisRotations(bones, boneAnchorIndices, rotate180Degrees);
+        var targetAxisRotations = BuildAnchorTargetAxisRotations(
+            bones, boneAnchorIndices, componentTransforms, rotate180Degrees);
+        var targetVerticalScales = BuildAnchorTargetVerticalScales(
+            bones, boneAnchorIndices, componentTransforms,
+            32f / 180f, rotate180Degrees);
         var selectedBones = bones.Length == 0
             ? Enumerable.Repeat(-1, AnchorCount).ToArray()
             : Enumerable.Range(0, AnchorCount)
@@ -151,6 +155,7 @@ public static class FiguraMeshConverter
                 convertedComponentRotation = ToArray(ConvertRotation(component.Rotation, rotate180Degrees)),
                 targetAxisRotation = ToArray(targetAxisRotations[anchor]),
                 inverseBindScale = ToArray(inverseBindScales[anchor]),
+                targetVerticalScale = targetVerticalScales[anchor],
                 dominantVertexCount = dominantVertexCounts[anchor],
                 accumulatedVertexWeight = accumulatedWeights[anchor],
                 dominantTriangleCount = dominantTriangleCounts[anchor]
@@ -247,6 +252,13 @@ public static class FiguraMeshConverter
         var targetAxisRotations = BuildAnchorTargetAxisRotations(
             source.Bones,
             boneAnchorIndices,
+            boneComponentTransforms,
+            rotate180Degrees);
+        var targetVerticalScales = BuildAnchorTargetVerticalScales(
+            source.Bones,
+            boneAnchorIndices,
+            boneComponentTransforms,
+            unrealCentimetersToBlockbenchPixels,
             rotate180Degrees);
 
         // Retarget each vertex once using its complete source influence set.
@@ -279,6 +291,7 @@ public static class FiguraMeshConverter
                 inverseBindRotations,
                 inverseBindScales,
                 targetAxisRotations,
+                targetVerticalScales,
                 targetPivots);
         }
 
@@ -403,6 +416,7 @@ public static class FiguraMeshConverter
         IReadOnlyList<Quaternion> inverseBindRotations,
         IReadOnlyList<Vector3> inverseBindScales,
         IReadOnlyList<Quaternion> targetAxisRotations,
+        IReadOnlyList<float> targetVerticalScales,
         IReadOnlyList<Vector3> targetPivots)
     {
         var result = Vector3.Zero;
@@ -426,6 +440,12 @@ public static class FiguraMeshConverter
             var targetPosition = targetPivots[anchor] +
                 Vector3.Transform(sourceLocalPosition, targetAxisRotations[anchor]);
 
+            // Keep the hip joint fixed while fitting the Fortnite shin/boot length
+            // to Minecraft's 12-unit leg. Other anchors retain their native scale.
+            var targetDelta = targetPosition - targetPivots[anchor];
+            targetDelta.Y *= targetVerticalScales[anchor];
+            targetPosition = targetPivots[anchor] + targetDelta;
+
             result += targetPosition * weight.Weight;
             totalWeight += weight.Weight;
         }
@@ -436,8 +456,9 @@ public static class FiguraMeshConverter
             var sourceLocalPosition = Vector3.Transform(
                 sourcePosition - sourcePivots[anchor],
                 inverseBindRotations[anchor]) * inverseBindScales[anchor];
-            result = targetPivots[anchor] +
-                Vector3.Transform(sourceLocalPosition, targetAxisRotations[anchor]);
+            var fallbackDelta = Vector3.Transform(sourceLocalPosition, targetAxisRotations[anchor]);
+            fallbackDelta.Y *= targetVerticalScales[anchor];
+            result = targetPivots[anchor] + fallbackDelta;
         }
         else if (MathF.Abs(totalWeight - 1f) > 1e-4f)
         {
@@ -691,6 +712,7 @@ public static class FiguraMeshConverter
     private static Quaternion[] BuildAnchorTargetAxisRotations(
         IReadOnlyList<MeshBoneDto> bones,
         IReadOnlyList<int> boneAnchorIndices,
+        IReadOnlyList<FTransform> componentTransforms,
         bool rotate180Degrees)
     {
         var rotations = new Quaternion[AnchorCount];
@@ -698,22 +720,145 @@ public static class FiguraMeshConverter
 
         for (var anchor = 0; anchor < AnchorCount; anchor++)
         {
-            // The head keeps the standard upright model frame. The body maps its
-            // pelvis-to-spine axis upward; arms and legs map their long axis downward.
-            if (anchor == HeadAnchor)
+            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            if (selected < 0 || selected >= componentTransforms.Count)
                 continue;
 
-            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            var sourceBoneRotation = ConvertRotation(
+                componentTransforms[selected].Rotation,
+                rotate180Degrees);
+            var inverseSourceBoneRotation = Quaternion.Inverse(sourceBoneRotation);
+            var sourceForward = Vector3.Transform(Vector3.UnitZ, inverseSourceBoneRotation);
+
+            if (anchor == HeadAnchor)
+            {
+                // In this Fortnite skeleton, the head bone's local +X axis is
+                // vertical. The old identity target left the head lying sideways.
+                var sourceUp = Vector3.Transform(Vector3.UnitY, inverseSourceBoneRotation);
+                rotations[anchor] = AlignJointFrame(
+                    sourceUp,
+                    Vector3.UnitY,
+                    sourceForward,
+                    Vector3.UnitZ);
+                continue;
+            }
+
             var child = FindAnchorChild(bones, boneAnchorIndices, selected, anchor);
             if (child < 0)
                 continue;
 
-            var sourceAxis = ConvertDirection(bones[child].Transform.Translation, rotate180Degrees);
-            var targetAxis = anchor == BodyAnchor ? Vector3.UnitY : -Vector3.UnitY;
-            rotations[anchor] = RotationBetween(sourceAxis, targetAxis);
+            var sourceLongAxis = ConvertDirection(
+                bones[child].Transform.Translation,
+                rotate180Degrees);
+
+            if (anchor == BodyAnchor)
+            {
+                // Preserve both the pelvis-to-spine axis and the Fortnite
+                // skeleton's forward direction when aligning the torso.
+                rotations[anchor] = AlignJointFrame(
+                    sourceLongAxis,
+                    Vector3.UnitY,
+                    sourceForward,
+                    Vector3.UnitZ);
+                continue;
+            }
+
+            // Minecraft player arms and legs hang along -Y in their neutral pose.
+            var alignment = RotationBetween(sourceLongAxis, -Vector3.UnitY);
+
+            // The source bind frame is mirrored for these two reported parts.
+            // A 180-degree yaw around the target limb axis turns their front back
+            // toward the same direction as the other three limbs.
+            if (anchor is RightArmAnchor or LeftLegAnchor)
+            {
+                var halfTurn = Quaternion.CreateFromAxisAngle(Vector3.UnitY, MathF.PI);
+                alignment = Quaternion.Normalize(halfTurn * alignment);
+            }
+
+            rotations[anchor] = alignment;
         }
 
         return rotations;
+    }
+
+    private static Quaternion AlignJointFrame(
+        Vector3 sourcePrimary,
+        Vector3 targetPrimary,
+        Vector3 sourceForward,
+        Vector3 targetForward)
+    {
+        if (sourcePrimary.LengthSquared() <= 1e-8f ||
+            targetPrimary.LengthSquared() <= 1e-8f)
+            return Quaternion.Identity;
+
+        sourcePrimary = Vector3.Normalize(sourcePrimary);
+        targetPrimary = Vector3.Normalize(targetPrimary);
+
+        var primaryAlignment = RotationBetween(sourcePrimary, targetPrimary);
+        var alignedForward = Vector3.Transform(sourceForward, primaryAlignment);
+        alignedForward -= targetPrimary * Vector3.Dot(alignedForward, targetPrimary);
+        targetForward -= targetPrimary * Vector3.Dot(targetForward, targetPrimary);
+
+        if (alignedForward.LengthSquared() <= 1e-8f ||
+            targetForward.LengthSquared() <= 1e-8f)
+            return primaryAlignment;
+
+        alignedForward = Vector3.Normalize(alignedForward);
+        targetForward = Vector3.Normalize(targetForward);
+
+        var sin = Vector3.Dot(targetPrimary, Vector3.Cross(alignedForward, targetForward));
+        var cos = Math.Clamp(Vector3.Dot(alignedForward, targetForward), -1f, 1f);
+        var twistAngle = MathF.Atan2(sin, cos);
+        var twist = Quaternion.CreateFromAxisAngle(targetPrimary, twistAngle);
+        return Quaternion.Normalize(twist * primaryAlignment);
+    }
+
+    private static float[] BuildAnchorTargetVerticalScales(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        IReadOnlyList<FTransform> componentTransforms,
+        float unrealCentimetersToBlockbenchPixels,
+        bool rotate180Degrees)
+    {
+        var scales = new float[AnchorCount];
+        Array.Fill(scales, 1f);
+
+        if (bones.Count == 0)
+            return scales;
+
+        foreach (var anchor in new[] { RightLegAnchor, LeftLegAnchor })
+        {
+            var thigh = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            var side = anchor == RightLegAnchor ? "_r" : "_l";
+            var foot = Enumerable.Range(0, bones.Count)
+                .Where(index =>
+                    boneAnchorIndices[index] == anchor &&
+                    bones[index].Name.Contains("foot" + side, StringComparison.OrdinalIgnoreCase) &&
+                    !bones[index].Name.Contains("ik_", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(index => bones[index].Name.Contains("ball", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .FirstOrDefault(-1);
+
+            if (thigh < 0 || thigh >= componentTransforms.Count ||
+                foot < 0 || foot >= componentTransforms.Count)
+                continue;
+
+            var thighPosition = ConvertPosition(
+                componentTransforms[thigh].Translation,
+                unrealCentimetersToBlockbenchPixels,
+                rotate180Degrees);
+            var footPosition = ConvertPosition(
+                componentTransforms[foot].Translation,
+                unrealCentimetersToBlockbenchPixels,
+                rotate180Degrees);
+            var boneLength = MathF.Abs(thighPosition.Y - footPosition.Y);
+
+            // Add a small allowance for the shoe/sole extending below the foot pivot.
+            // Scale only downward when a source leg would pass below Minecraft Y=0.
+            if (float.IsFinite(boneLength) && boneLength > 1e-4f)
+                scales[anchor] = Math.Clamp(12f / (boneLength + 1.5f), 0.60f, 1f);
+        }
+
+        return scales;
     }
 
     private static int FindAnchorChild(
