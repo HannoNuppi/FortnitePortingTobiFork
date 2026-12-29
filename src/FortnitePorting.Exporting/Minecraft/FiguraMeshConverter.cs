@@ -47,6 +47,7 @@ public static class FiguraMeshConverter
         var bones = source.Bones;
         var boneAnchorIndices = BuildBoneAnchorMap(bones);
         var componentTransforms = BuildBoneComponentTransforms(bones);
+        var targetAxisRotations = BuildAnchorTargetAxisRotations(bones, boneAnchorIndices, rotate180Degrees);
         var selectedBones = bones.Length == 0
             ? Enumerable.Repeat(-1, AnchorCount).ToArray()
             : Enumerable.Range(0, AnchorCount)
@@ -136,7 +137,7 @@ public static class FiguraMeshConverter
             var sourcePivot = hasSelectedBone
                 ? ConvertPosition(component.Translation, unrealCentimetersToBlockbenchPixels, rotate180Degrees)
                 : Vector3.Zero;
-            var targetPivot = ParentTypeOrigin(ParentTypeForAnchor(anchor));
+            var targetPivot = BuildAnchorTargetPivots()[anchor];
 
             return new
             {
@@ -147,6 +148,7 @@ public static class FiguraMeshConverter
                 sourcePivot = ToArray(sourcePivot),
                 targetPivot = ToArray(targetPivot),
                 convertedComponentRotation = ToArray(ConvertRotation(component.Rotation, rotate180Degrees)),
+                targetAxisRotation = ToArray(targetAxisRotations[anchor]),
                 dominantVertexCount = dominantVertexCounts[anchor],
                 accumulatedVertexWeight = accumulatedWeights[anchor],
                 dominantTriangleCount = dominantTriangleCounts[anchor]
@@ -236,6 +238,10 @@ public static class FiguraMeshConverter
             boneComponentTransforms,
             rotate180Degrees);
         var targetPivots = BuildAnchorTargetPivots();
+        var targetAxisRotations = BuildAnchorTargetAxisRotations(
+            source.Bones,
+            boneAnchorIndices,
+            rotate180Degrees);
 
         // Keep the source reference-pose positions intact here. Each triangle is
         // assigned to one native Figura joint below; its vertices must be converted
@@ -298,9 +304,9 @@ public static class FiguraMeshConverter
                     vertexWeights[c]);
                 var builder = builders[anchor];
 
-                var localA = GetOrAddVertex(builder, a, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetPivots);
-                var localB = GetOrAddVertex(builder, b, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetPivots);
-                var localC = GetOrAddVertex(builder, c, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetPivots);
+                var localA = GetOrAddVertex(builder, a, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetAxisRotations, targetPivots);
+                var localB = GetOrAddVertex(builder, b, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetAxisRotations, targetPivots);
+                var localC = GetOrAddVertex(builder, c, sourceVertices, anchor, sourcePivots, inverseBindRotations, targetAxisRotations, targetPivots);
 
                 var uvA = ConvertUv(a, uvSet, section.MaterialIndex);
                 var uvB = ConvertUv(b, uvSet, section.MaterialIndex);
@@ -367,6 +373,7 @@ public static class FiguraMeshConverter
         int targetAnchor,
         IReadOnlyList<Vector3> sourcePivots,
         IReadOnlyList<Quaternion> inverseBindRotations,
+        IReadOnlyList<Quaternion> targetAxisRotations,
         IReadOnlyList<Vector3> targetPivots)
     {
         if (builder.SourceToLocalVertex.TryGetValue(sourceIndex, out var existing))
@@ -374,8 +381,15 @@ public static class FiguraMeshConverter
 
         var sourcePosition = sourceVertices[sourceIndex];
         var relativeToSourcePivot = sourcePosition - sourcePivots[targetAnchor];
+
+        // First move the vertex from mesh/component space into the selected
+        // Fortnite bone's reference-local space. Then align that bone's local
+        // long axis to the corresponding Minecraft neutral player axis.
+        var sourceLocalPosition = Vector3.Transform(
+            relativeToSourcePivot,
+            inverseBindRotations[targetAnchor]);
         var targetLocalPosition = targetPivots[targetAnchor] +
-            Vector3.Transform(relativeToSourcePivot, inverseBindRotations[targetAnchor]);
+            Vector3.Transform(sourceLocalPosition, targetAxisRotations[targetAnchor]);
 
         if (!float.IsFinite(targetLocalPosition.X) ||
             !float.IsFinite(targetLocalPosition.Y) ||
@@ -588,13 +602,97 @@ public static class FiguraMeshConverter
     {
         return
         [
-            ParentTypeOrigin("Body"),
-            ParentTypeOrigin("Head"),
+            new Vector3(0f, 12f, 0f), // Fortnite pelvis -> Minecraft waist/hip
+            new Vector3(0f, 28f, 0f), // Fortnite head joint -> vanilla head center
             ParentTypeOrigin("RightArm"),
             ParentTypeOrigin("LeftArm"),
             ParentTypeOrigin("RightLeg"),
             ParentTypeOrigin("LeftLeg")
         ];
+    }
+
+    private static Quaternion[] BuildAnchorTargetAxisRotations(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        bool rotate180Degrees)
+    {
+        var rotations = new Quaternion[AnchorCount];
+        Array.Fill(rotations, Quaternion.Identity);
+
+        for (var anchor = 0; anchor < AnchorCount; anchor++)
+        {
+            var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
+            var child = FindAnchorChild(bones, boneAnchorIndices, selected, anchor);
+
+            if (child < 0)
+                continue;
+
+            var sourceAxis = ConvertDirection(bones[child].Transform.Translation, rotate180Degrees);
+            var targetAxis = anchor == BodyAnchor ? Vector3.UnitY : -Vector3.UnitY;
+            rotations[anchor] = RotationBetween(sourceAxis, targetAxis);
+        }
+
+        return rotations;
+    }
+
+    private static int FindAnchorChild(
+        IReadOnlyList<MeshBoneDto> bones,
+        IReadOnlyList<int> boneAnchorIndices,
+        int parentBoneIndex,
+        int anchor)
+    {
+        if (parentBoneIndex < 0 || parentBoneIndex >= bones.Count)
+            return -1;
+
+        var candidates = Enumerable.Range(0, bones.Count)
+            .Where(index => bones[index].ParentIndex == parentBoneIndex &&
+                            boneAnchorIndices[index] == anchor &&
+                            bones[index].Transform.Translation.LengthSquared() > 1e-4f)
+            .ToArray();
+
+        return candidates
+            .OrderBy(index => bones[index].Name.Contains("calf", StringComparison.OrdinalIgnoreCase) ? 0 :
+                              bones[index].Name.Contains("lowerarm", StringComparison.OrdinalIgnoreCase) ? 0 :
+                              bones[index].Name.Contains("spine", StringComparison.OrdinalIgnoreCase) ? 0 : 10)
+            .ThenBy(index => index)
+            .FirstOrDefault(-1);
+    }
+
+    private static Vector3 ConvertDirection(FVector direction, bool rotate180Degrees)
+    {
+        var converted = new Vector3(direction.X, direction.Z, direction.Y);
+        if (rotate180Degrees)
+        {
+            converted.X = -converted.X;
+            converted.Z = -converted.Z;
+        }
+
+        return converted;
+    }
+
+    private static Quaternion RotationBetween(Vector3 from, Vector3 to)
+    {
+        if (from.LengthSquared() <= 1e-8f || to.LengthSquared() <= 1e-8f)
+            return Quaternion.Identity;
+
+        from = Vector3.Normalize(from);
+        to = Vector3.Normalize(to);
+        var dot = Math.Clamp(Vector3.Dot(from, to), -1f, 1f);
+
+        if (dot >= 1f - 1e-6f)
+            return Quaternion.Identity;
+
+        if (dot <= -1f + 1e-6f)
+        {
+            var axis = Vector3.Cross(from, Vector3.UnitZ);
+            if (axis.LengthSquared() <= 1e-6f)
+                axis = Vector3.Cross(from, Vector3.UnitX);
+            return Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), MathF.PI);
+        }
+
+        var cross = Vector3.Cross(from, to);
+        var result = new Quaternion(cross, 1f + dot);
+        return Quaternion.Normalize(result);
     }
 
     private static IReadOnlyList<AnchorWeight> BuildVertexWeights(
