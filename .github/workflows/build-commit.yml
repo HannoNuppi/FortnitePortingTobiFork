@@ -86,7 +86,7 @@ jobs:
     name: Publish GitHub prerelease
     runs-on: ubuntu-latest
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/feature/fortnite-cpm-export'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/feature/fortnite-cpm-export' || github.ref == 'refs/heads/feature/figura-run32-runtime-skinning')
     permissions:
       contents: write
     concurrency:
