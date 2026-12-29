@@ -740,8 +740,7 @@ events.RENDER:register(updateSkinnedMeshes)
                      .Replace("\r", "\\r", StringComparison.Ordinal)
                      .Replace("\n", "\\n", StringComparison.Ordinal) + "\"";
 
-    private const string RuntimeSkinningLua = """
-local function decode64(source)
+    private const string RuntimeSkinningLua = """local function decode64(source)
     local alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     local lookup = {}
     for i = 1, #alphabet do
@@ -755,8 +754,8 @@ local function decode64(source)
         local c2 = lookup[string.byte(source, index + 1)] or 0
         local c3Byte = string.byte(source, index + 2)
         local c4Byte = string.byte(source, index + 3)
-        local c3 = c3Byte == 61 and 0 or (lookup[c3Byte] or 0)
-        local c4 = c4Byte == 61 and 0 or (lookup[c4Byte] or 0)
+        local c3 = (c3Byte ~= nil and c3Byte ~= 61) and (lookup[c3Byte] or 0) or 0
+        local c4 = (c4Byte ~= nil and c4Byte ~= 61) and (lookup[c4Byte] or 0) or 0
 
         local packed = c1 * 262144 + c2 * 4096 + c3 * 64 + c4
         output[#output + 1] = math.floor(packed / 65536) % 256
@@ -780,7 +779,6 @@ end
 
 local function initializeSkinning()
     local anchors = {}
-    local bindMatrices = {}
     local bindInverseMatrices = {}
 
     for index, name in ipairs(PARENT_TYPES) do
@@ -790,8 +788,8 @@ local function initializeSkinning()
         end
 
         anchors[index] = part
-        bindMatrices[index] = part:getPositionMatrix():copy()
-        bindInverseMatrices[index] = bindMatrices[index]:copy()
+        local bindMatrix = part:getPositionMatrix():copy()
+        bindInverseMatrices[index] = bindMatrix:copy()
         bindInverseMatrices[index]:invert()
     end
 
@@ -862,29 +860,53 @@ local function initializeSkinning()
             end
         end
 
+        -- Convert each vertex to each influenced joint's local bind frame once.
+        local vertexInfluences = {}
+        for sourceIndex, basePosition in pairs(basePositions) do
+            local originalWorld = bodyBindMatrix:apply(
+                basePosition[1], basePosition[2], basePosition[3])
+            local row = weights[sourceIndex]
+            local influences = {}
+
+            for anchorIndex = 1, 6 do
+                local weight = row[anchorIndex]
+                if weight > 0 then
+                    local localPosition = bindInverseMatrices[anchorIndex]:apply(
+                        originalWorld.x, originalWorld.y, originalWorld.z)
+                    influences[#influences + 1] = {
+                        anchorIndex,
+                        weight,
+                        localPosition.x,
+                        localPosition.y,
+                        localPosition.z
+                    }
+                end
+            end
+
+            vertexInfluences[sourceIndex] = influences
+        end
+
         meshes[#meshes + 1] = {
             name = record.name,
-            weights = weights,
             basePositions = basePositions,
+            vertexInfluences = vertexInfluences,
             vertexRefs = vertexRefs,
             textureLists = textureLists,
             textureSourceIndices = textureSourceIndices
         }
     end
 
-    return anchors, bindMatrices, bindInverseMatrices, bodyBindMatrix, meshes
+    return anchors, bodyBindMatrix, meshes
 end
 
 local initialized = false
 local anchors
-local bindMatrices
-local bindInverseMatrices
 local bodyBindMatrix
 local meshes
 
 local function updateSkinnedMeshes()
     if not initialized then
-        anchors, bindMatrices, bindInverseMatrices, bodyBindMatrix, meshes = initializeSkinning()
+        anchors, bodyBindMatrix, meshes = initializeSkinning()
         initialized = true
         return
     end
@@ -894,37 +916,31 @@ local function updateSkinnedMeshes()
         currentMatrices[index] = anchors[index]:getPositionMatrix()
     end
 
-    local bodyMatrix = anchors[1]:getPositionMatrix()
-    local bodyInverse = bodyMatrix:copy()
+    local bodyInverse = currentMatrices[1]:copy()
     bodyInverse:invert()
 
     for _, mesh in ipairs(meshes) do
         local deformed = {}
 
-        for sourceIndex, basePosition in pairs(mesh.basePositions) do
-            local originalWorld = bodyBindMatrix:apply(
-                basePosition[1], basePosition[2], basePosition[3])
-
-            local weights = mesh.weights[sourceIndex]
+        for sourceIndex, influences in pairs(mesh.vertexInfluences) do
             local resultX, resultY, resultZ = 0, 0, 0
             local totalWeight = 0
 
-            for anchorIndex = 1, 6 do
-                local weight = weights[anchorIndex]
-                if weight > 0 then
-                    local localPosition = bindInverseMatrices[anchorIndex]:apply(
-                        originalWorld.x, originalWorld.y, originalWorld.z)
-                    local worldPosition = currentMatrices[anchorIndex]:apply(
-                        localPosition.x, localPosition.y, localPosition.z)
+            for _, influence in ipairs(influences) do
+                local worldPosition = currentMatrices[influence[1]]:apply(
+                    influence[3], influence[4], influence[5])
+                local weight = influence[2]
 
-                    resultX = resultX + worldPosition.x * weight
-                    resultY = resultY + worldPosition.y * weight
-                    resultZ = resultZ + worldPosition.z * weight
-                    totalWeight = totalWeight + weight
-                end
+                resultX = resultX + worldPosition.x * weight
+                resultY = resultY + worldPosition.y * weight
+                resultZ = resultZ + worldPosition.z * weight
+                totalWeight = totalWeight + weight
             end
 
             if totalWeight <= 0 then
+                local basePosition = mesh.basePositions[sourceIndex]
+                local originalWorld = bodyBindMatrix:apply(
+                    basePosition[1], basePosition[2], basePosition[3])
                 resultX, resultY, resultZ = originalWorld.x, originalWorld.y, originalWorld.z
             elseif math.abs(totalWeight - 1) > 0.0001 then
                 resultX, resultY, resultZ =
@@ -942,20 +958,20 @@ local function updateSkinnedMeshes()
             end
         end
 
-        -- Smooth normals over vertices that share the same source mesh index.
+        -- Accumulate normals across source vertices that share the same index.
         local normalSums = {}
         for textureName, vertices in pairs(mesh.textureLists) do
             local sourceIndices = mesh.textureSourceIndices[textureName]
             for first = 1, #vertices, 4 do
                 local a = deformed[sourceIndices[first]]
                 local b = deformed[sourceIndices[first + 1]]
-                local c = deformed[sourceIndices[first + 2]]
+                local d = deformed[sourceIndices[first + 2]]
 
                 local abx, aby, abz = b[1] - a[1], b[2] - a[2], b[3] - a[3]
-                local acx, acy, acz = c[1] - a[1], c[2] - a[2], c[3] - a[3]
-                local nx = aby * acz - abz * acy
-                local ny = abz * acx - abx * acz
-                local nz = abx * acy - aby * acx
+                local adx, ady, adz = d[1] - a[1], d[2] - a[2], d[3] - a[3]
+                local nx = aby * adz - abz * ady
+                local ny = abz * adx - abx * adz
+                local nz = abx * ady - aby * adx
 
                 for corner = 0, 2 do
                     local sourceIndex = sourceIndices[first + corner]
