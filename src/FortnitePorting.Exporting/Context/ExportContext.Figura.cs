@@ -119,7 +119,7 @@ public partial class ExportContext
                     ? selectedUvSet
                     : 0;
 
-            var meshParts = FiguraMeshConverter.Convert(
+            var meshPart = FiguraMeshConverter.ConvertRuntimeSkinned(
                 dto,
                 descriptor.DisplayName,
                 descriptor.PartType,
@@ -133,7 +133,7 @@ public partial class ExportContext
                         normalizedUv.Y * texture.Height);
                 });
 
-            outputParts.AddRange(meshParts);
+            outputParts.Add(meshPart);
             rigDiagnostics.Add(FiguraMeshConverter.CreateRigDiagnosticReport(dto));
         }
 
@@ -142,15 +142,25 @@ public partial class ExportContext
             textures: textureCollection.Textures,
             parts: outputParts);
         var diagnosticsJson = JsonSerializer.SerializeToUtf8Bytes(
-            new { schemaVersion = 1, meshes = rigDiagnostics },
+            new
+            {
+                schemaVersion = 2,
+                skinningMode = "runtime-weighted-six-joint",
+                geometryBasis = "run32-zup-to-blockbench-yup",
+                meshes = rigDiagnostics
+            },
             new JsonSerializerOptions { WriteIndented = true });
+        var runtimeScript = FiguraAvatarWriter.BuildRuntimeSkinningScript(
+            outputParts,
+            textureCollection.Textures);
 
         FiguraAvatarWriter.WriteAvatar(
             outputPath,
             avatarName: outfit.Name,
             blockbenchModel: blockbenchModel,
             textures: textureCollection.Textures,
-            diagnosticsJson: diagnosticsJson);
+            diagnosticsJson: diagnosticsJson,
+            scriptLua: runtimeScript);
     }
 
     private ExportOptions CreateFiguraExportOptions()
