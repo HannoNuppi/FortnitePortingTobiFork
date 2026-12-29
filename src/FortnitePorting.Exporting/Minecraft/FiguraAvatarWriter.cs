@@ -403,7 +403,7 @@ local function initializeSkinning()
         bindInverseMatrices[index]:invert()
     end
 
-    local bodyBindMatrix = anchors[1]:getPositionMatrix():copy()
+    local bodyBindMatrix = anchors[1]:partToWorldMatrix():copy()
     local meshes = {}
 
     for _, record in ipairs(SKIN_DATA) do
@@ -573,6 +573,13 @@ local function updateSkinnedMeshes()
         end
     end
 end
+
+events.POST_RENDER:register(function()
+    if not initialized then
+        anchors, bodyBindMatrix, meshes = initializeSkinning()
+        initialized = true
+    end
+end)
 
 events.RENDER:register(updateSkinnedMeshes)
 """;
@@ -788,7 +795,7 @@ local function initializeSkinning()
         end
 
         anchors[index] = part
-        local bindMatrix = part:getPositionMatrix():copy()
+        local bindMatrix = part:partToWorldMatrix():copy()
         bindInverseMatrices[index] = bindMatrix:copy()
         bindInverseMatrices[index]:invert()
     end
@@ -906,14 +913,12 @@ local meshes
 
 local function updateSkinnedMeshes()
     if not initialized then
-        anchors, bodyBindMatrix, meshes = initializeSkinning()
-        initialized = true
         return
     end
 
     local currentMatrices = {}
     for index = 1, 6 do
-        currentMatrices[index] = anchors[index]:getPositionMatrix()
+        currentMatrices[index] = anchors[index]:partToWorldMatrix()
     end
 
     local bodyInverse = currentMatrices[1]:copy()
