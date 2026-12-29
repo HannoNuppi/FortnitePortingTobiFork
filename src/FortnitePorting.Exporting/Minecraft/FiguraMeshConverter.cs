@@ -621,9 +621,13 @@ public static class FiguraMeshConverter
 
         for (var anchor = 0; anchor < AnchorCount; anchor++)
         {
+            // The head keeps the standard upright model frame. The body maps its
+            // pelvis-to-spine axis upward; arms and legs map their long axis downward.
+            if (anchor == HeadAnchor)
+                continue;
+
             var selected = FindAnchorBone(bones, boneAnchorIndices, anchor);
             var child = FindAnchorChild(bones, boneAnchorIndices, selected, anchor);
-
             if (child < 0)
                 continue;
 
